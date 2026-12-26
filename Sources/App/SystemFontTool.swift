@@ -520,8 +520,17 @@ struct SystemFontTool: View {
         statusBanner = nil
         registry.stageOrWriteFileAsync(sourceURL: url, targetPath: targetPath, label: "font-\(name)") { result in
             isApplying = false
-            statusBanner = result.message
-            stagedURL = result.stagedURL
+            var extra = ""
+            if result.ok {
+                // The file in the page cache is the new font now; the
+                // long-running font daemons keep the old tables cached, so
+                // ask them to restart (allowed only if they run as mobile).
+                for daemon in ["fontd", "com.apple.fontd", "CoreTextServicesD"] {
+                    let rc = SystemOTATool.runCommand("/usr/bin/killall", [daemon])
+                    if rc == 0 { extra += " killed \(daemon)" }
+                }
+            }
+            statusBanner = result.message + extra
         }
     }
 }

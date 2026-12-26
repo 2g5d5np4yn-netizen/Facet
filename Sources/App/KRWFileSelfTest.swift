@@ -21,6 +21,7 @@ final class KRWFileSelfTest {
     private var readCarMode = false
     private var growMode = false
     private var otaMode = false
+    private var fontProbeMode = false
     private var sysMode = false
     private var managerWriteStarted = false
     private let queue = DispatchQueue(label: "com.huami.facet.krwfile.selftest")
@@ -37,11 +38,13 @@ final class KRWFileSelfTest {
         let readCar = arguments.contains("--krw-readcar-selftest")
         let grow = arguments.contains("--krw-grow-selftest")
         let ota = arguments.contains("--krw-ota-selftest")
+        let fontProbe = arguments.contains("--krw-fontprobe-selftest")
         let sys = arguments.contains("--krw-sys-selftest")
         let sandboxMode = arguments.contains("--krw-sandbox-selftest") || fg || sys
-        guard fileMode || sandboxMode || manager || readCar || grow || ota else {
+        guard fileMode || sandboxMode || manager || readCar || grow || ota || fontProbe else {
             return
         }
+        self.fontProbeMode = fontProbe
         self.growMode = grow
         self.otaMode = ota
         self.readCarMode = readCar
@@ -72,6 +75,10 @@ final class KRWFileSelfTest {
         }
         if otaMode {
             startActivationProbe { probe in probe.otaProbe() }
+            return
+        }
+        if fontProbeMode {
+            startActivationProbe { probe in probe.fontProbe() }
             return
         }
         append("Terminus init requested")
@@ -315,6 +322,47 @@ final class KRWFileSelfTest {
             }
             .store(in: &cancellables)
         KRWAccessManager.shared.activate()
+    }
+
+    /// Does a replaced system font stay in the page cache after the write?
+    private func fontProbe() {
+        let registry = ToolBackendRegistry.shared
+        let target = "/System/Library/Fonts/Core/SFUI.ttf"
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let folder = docs.appendingPathComponent("CustomFonts", isDirectory: true)
+        let candidates = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        guard let fontURL = candidates.first(where: { ["ttf", "ttc", "otf"].contains($0.pathExtension.lowercased()) }) else {
+            append("no local font imported in Documents"); self.finish("no font", controller: TerminusController.shared); return
+        }
+        guard let payload = try? Data(contentsOf: fontURL) else {
+            self.finish("font unreadable", controller: TerminusController.shared); return
+        }
+        let magic = payload.prefix(4)
+        append("writing \(fontURL.lastPathComponent) \(payload.count) bytes, magic=\(magic.map { String(format: "%02x", $0) }.joined())")
+        let result = KRWSystemToolBackend.writeDirectly(payload, to: target)
+        append("write=\(result.ok) \(result.message)")
+        for dir in ["/private/var/mobile/Library/Caches", "/private/var/mobile/Library", "/private/var/db", "/private/var/Library/Caches", "/System/Library/Fonts", "/System/Library/Fonts/Core"] {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+            let hits = names.filter { $0.lowercased().contains("font") || $0.lowercased().contains("coretext") || $0.lowercased().contains("ctfont") }
+            append("dir \(dir): \(hits)")
+        }
+        let f = FileManager.default
+        for dir in ["/System/Cryptexes/OS/System/Library/Fonts", "/System/Cryptexes/OS/System/Library/Fonts/Core", "/System/Cryptexes/OS/System/Library/Fonts/CoreAddition"] {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+            append("cryptex \(dir): \(names.prefix(12))")
+        }
+        for p in ["/System/Cryptexes/OS/System/Library/Fonts/Core/SFUI.ttf", "/System/Library/Fonts/Core/SFUI.ttf", "/private/var/mobile/Library/Caches/com.apple.FontRegistry", "/private/var/mobile/Library/Caches/com.apple.CoreText", "/private/var/db/com.apple.FontRegistry", "/System/Library/Fonts/FontRanges.plist", "/System/Library/Fonts/Core/SFUI.ttf"] {
+            var st = stat()
+            append("stat \(p): \(stat(p, &st) == 0 ? "size=\(st.st_size) uid=\(st.st_uid)" : "none")")
+        }
+        for delay in [0, 5, 20] {
+            if delay > 0 { sleep(UInt32(delay)) }
+            let handle = FileHandle(forReadingAtPath: target)
+            let head = (try? handle?.read(upToCount: 16)) ?? Data() ?? Data()
+            handle?.closeFile()
+            append("t+\(delay)s head=\(head.map { String(format: "%02x", $0) }.joined()) matches=\(head.starts(with: magic))")
+        }
+        self.finish("fontprobe done", controller: TerminusController.shared)
     }
 
     private func startActivationProbe(_ body: @escaping (KRWFileSelfTest) -> Void) {

@@ -228,7 +228,7 @@ struct SystemOTATool: View {
     }
 
     @discardableResult
-    private static func runCommand(_ path: String, _ args: [String]) -> Int32 {
+    static func runCommand(_ path: String, _ args: [String]) -> Int32 {
         var pid: pid_t = 0
         let argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
