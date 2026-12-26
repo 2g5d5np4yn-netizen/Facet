@@ -76,6 +76,7 @@ struct MobileGestaltTool: View {
 
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var registry = ToolBackendRegistry.shared
+    @ObservedObject private var krwAccess = KRWAccessManager.shared
 
     @State private var basePlist: [String: Any] = ["CacheExtra": [String: Any]()]
     @State private var sourceDescription: String = L("New draft plist")
@@ -190,7 +191,7 @@ struct MobileGestaltTool: View {
                 Text(L("Custom CacheExtra Keys"))
             }
 
-            if isApplying || KRWAccessManager.shared.busy {
+            if isApplying || krwAccess.busy {
                 HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
             }
             if let statusMessage {

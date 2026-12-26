@@ -24,6 +24,7 @@ struct SystemOTATool: View {
     ]
 
     @ObservedObject private var registry = ToolBackendRegistry.shared
+    @ObservedObject private var krwAccess = KRWAccessManager.shared
     @State private var daemons: [OTADaemonInfo] = defaultDaemons
     @State private var isApplying = false
     @State private var statusMessage: String?
@@ -71,7 +72,7 @@ struct SystemOTATool: View {
                     Label(L("Restore System OTA Updates"), systemImage: "arrow.counterclockwise")
                 }
 
-                if isApplying || KRWAccessManager.shared.busy {
+                if isApplying || krwAccess.busy {
                 HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
             }
             if let statusMessage {

@@ -23,6 +23,7 @@ struct DesktopMaterialTool: View {
 
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var registry = ToolBackendRegistry.shared
+    @ObservedObject private var krwAccess = KRWAccessManager.shared
 
     @State private var mode: Mode = .tinting
     @State private var selectedTarget: MaterialSurfaceTarget = .dock

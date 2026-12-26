@@ -9,6 +9,7 @@ import SwiftUI
 struct SystemAccentColorTool: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var registry = ToolBackendRegistry.shared
+    @ObservedObject private var krwAccess = KRWAccessManager.shared
 
     @State private var appearance: CarColorParser.Appearance = .dark
     @State private var entries: [CarColorEntry] = []
@@ -50,7 +51,7 @@ struct SystemAccentColorTool: View {
                         systemImage: "paintpalette"
                     )
                 }
-                .disabled(modifiedCount == 0 || usingSampleFallback || KRWAccessManager.shared.busy)
+                .disabled(modifiedCount == 0 || usingSampleFallback || krwAccess.busy)
 
                 if usingSampleFallback {
                     // The real archive could not be read: activation is still

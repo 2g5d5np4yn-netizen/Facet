@@ -261,6 +261,7 @@ final class SystemFontCatalogStore: ObservableObject {
 struct SystemFontTool: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var registry = ToolBackendRegistry.shared
+    @ObservedObject private var krwAccess = KRWAccessManager.shared
     @StateObject private var catalog = SystemFontCatalogStore()
 
     @State private var target: SystemFontTarget = .regular
@@ -285,7 +286,7 @@ struct SystemFontTool: View {
 
     var body: some View {
         List {
-            if !KRWAccessManager.shared.isActive {
+            if !krwAccess.isActive {
                 Section {
                     HStack(spacing: 8) {
                         ProgressView()
@@ -375,7 +376,7 @@ struct SystemFontTool: View {
                 }
             }
 
-            if isApplying || KRWAccessManager.shared.busy {
+            if isApplying || krwAccess.busy {
                 HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
             }
             if let statusBanner {
@@ -510,7 +511,7 @@ struct SystemFontTool: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
-            .disabled(!KRWAccessManager.shared.isActive || isApplying || KRWAccessManager.shared.busy || !fits)
+            .disabled(!krwAccess.isActive || isApplying || krwAccess.busy || !fits)
         }
     }
 
