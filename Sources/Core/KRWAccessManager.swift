@@ -214,21 +214,29 @@ final class KRWUnlockedDescriptor {
     /// Returns the unlocked descriptor, or nil and a user-facing reason.
     static func open(_ path: String, system: Bool = false) -> (handle: KRWUnlockedDescriptor?, error: String?) {
         var copies: [Int32] = []
-        for _ in 0..<8 {
+        for _ in 0..<16 {
             let f = Darwin.open(path, O_RDONLY)
             if f >= 0 { copies.append(f) }
         }
-        guard let lowest = copies.min(),
-              (lowest..<lowest + Int32(6)).allSatisfy({ copies.contains($0) }) else {
+        // The read carrier dereferences array[fd+5] while resolving fd, so
+        // that slot must hold one of our live descriptors too. Descriptor
+        // numbers are handed out scattered in a busy process, so look for
+        // any pair (fd, fd+5) instead of demanding a consecutive run.
+        let open = Set(copies)
+        guard let base = copies.filter({ open.contains($0 + 5) }).min() else {
             copies.forEach { Darwin.close($0) }
-            return (nil, "\(path): could not open 8 consecutive descriptors (errno \(errno))")
+            return (nil, "\(path): could not get a descriptor whose +5 slot is also open (\(copies.count) open)")
         }
-        let rc = system ? FacetKRWFileUnlockSystemDescriptor(lowest) : FacetKRWFileMakeDescriptorWritable(lowest)
+        // Keep every copy open: closing any of them frees a fileproc that a
+        // later resolution might land on.
+        copies.sort()
+        _ = base
+        let rc = system ? FacetKRWFileUnlockSystemDescriptor(base) : FacetKRWFileMakeDescriptorWritable(base)
         guard rc == 0 else {
             copies.forEach { Darwin.close($0) }
             return (nil, FacetKRWFileLastError())
         }
-        return (KRWUnlockedDescriptor(fd: lowest, copies: copies, system: system), nil)
+        return (KRWUnlockedDescriptor(fd: base, copies: copies, system: system), nil)
     }
 
     private var restored = false
