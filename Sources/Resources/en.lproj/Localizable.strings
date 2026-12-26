@@ -1097,3 +1097,7 @@
 "Disable OTA daemons (takes effect after reboot)" = "Disable OTA daemons (takes effect after reboot)";
 "Writes the OTA daemon entries into launchd's disabled.plist. launchd keeps its own copy in memory and may rewrite the file before a reboot, so use the DNS block for an immediate effect and this for the daemon-level disable after reboot." = "Writes the OTA daemon entries into launchd's disabled.plist. launchd keeps its own copy in memory and may rewrite the file before a reboot, so use the DNS block for an immediate effect and this for the daemon-level disable after reboot.";
 "Writes the OTA daemon entries into launchd's disabled.plist and verifies them by reading the file back. launchd loads the file at boot, so reboot once to apply; the daemons stay disabled afterwards." = "Writes the OTA daemon entries into launchd's disabled.plist and verifies them by reading the file back. launchd loads the file at boot, so reboot once to apply; the daemons stay disabled afterwards.";
+"Latin + Chinese glyphs" = "Latin + Chinese glyphs";
+"Latin only; Chinese falls back to the system font" = "Latin only; Chinese falls back to the system font";
+"Missing characters" = "Missing characters";
+"Chinese" = "Chinese";

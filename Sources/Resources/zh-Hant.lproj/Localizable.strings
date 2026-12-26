@@ -1099,3 +1099,7 @@
 "Disable OTA daemons (takes effect after reboot)" = "停用 OTA 守護程序（重開機後生效）";
 "Writes the OTA daemon entries into launchd's disabled.plist. launchd keeps its own copy in memory and may rewrite the file before a reboot, so use the DNS block for an immediate effect and this for the daemon-level disable after reboot." = "把 OTA 守護程序寫進 launchd 的 disabled.plist。launchd 記憶體裡有自己的副本，重開機前可能把檔案覆蓋回去，所以立即生效用 DNS 封鎖，這個用於重開機後的程序級停用。";
 "Writes the OTA daemon entries into launchd's disabled.plist and verifies them by reading the file back. launchd loads the file at boot, so reboot once to apply; the daemons stay disabled afterwards." = "把 OTA 守護程序寫進 launchd 的 disabled.plist 並回讀校驗。launchd 開機時載入這個檔案，重開機一次即可生效，之後守護程序保持停用。";
+"Latin + Chinese glyphs" = "包含英文和中文";
+"Latin only; Chinese falls back to the system font" = "僅含英文，中文回退系統字體";
+"Missing characters" = "缺少字符";
+"Chinese" = "中文";

@@ -351,7 +351,11 @@ final class KRWFileSelfTest {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
             append("cryptex \(dir): \(names.prefix(12))")
         }
-        for p in ["/System/Cryptexes/OS/System/Library/Fonts/Core/SFUI.ttf", "/System/Library/Fonts/Core/SFUI.ttf", "/private/var/mobile/Library/Caches/com.apple.FontRegistry", "/private/var/mobile/Library/Caches/com.apple.CoreText", "/private/var/db/com.apple.FontRegistry", "/System/Library/Fonts/FontRanges.plist", "/System/Library/Fonts/Core/SFUI.ttf"] {
+        for dir in ["/System/Library/Fonts/CoreUI", "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate"] {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+            append("fonts \(dir): \(names.filter { $0.lowercased().contains("pingfang") })")
+        }
+        for p in ["/System/Library/Fonts/CoreUI/PingFang.ttc", "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc", "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFang.ttc", "/System/Cryptexes/OS/System/Library/Fonts/Core/SFUI.ttf", "/System/Library/Fonts/Core/SFUI.ttf", "/private/var/mobile/Library/Caches/com.apple.FontRegistry", "/private/var/mobile/Library/Caches/com.apple.CoreText", "/private/var/db/com.apple.FontRegistry", "/System/Library/Fonts/FontRanges.plist", "/System/Library/Fonts/Core/SFUI.ttf"] {
             var st = stat()
             append("stat \(p): \(stat(p, &st) == 0 ? "size=\(st.st_size) uid=\(st.st_uid)" : "none")")
         }

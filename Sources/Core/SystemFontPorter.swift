@@ -25,6 +25,11 @@ enum SystemFontPorter {
     ]
     static let family = "SF UI"
 
+    static func postScriptNames(base: String) -> [String] {
+        ["Regular", "Bold", "Italic", "BoldItalic", "Medium", "Semibold", "Heavy", "Light", "Thin", "UltraLight", "Black"]
+            .map { base + "-" + $0 }
+    }
+
     final class ByteReader {
         let data: Data
         var offset: Int
@@ -57,8 +62,11 @@ enum SystemFontPorter {
 
     /// Returns the ported font, or nil when the file cannot be rewritten
     /// without growing (which the sealed system volume forbids).
-    static func portToSystemUI(_ original: Data) -> Data? {
+    static func portToSystemUI(_ original: Data, matching systemFont: Data? = nil,
+                               postScriptBase: String = ".SFUI", family: String = "SF UI") -> Data? {
         var data = original
+        let names = postScriptNames(base: postScriptBase)
+        let systemMetrics = systemFont.flatMap { verticalMetrics($0) }
         let magic = tag(data, 0)
         let bytes = [UInt8](data.prefix(4))
         let isTrueType = bytes[0] == 0 && bytes[2] == 0 && bytes[3] == 0 && (bytes[1] == 0 || bytes[1] == 1 || bytes[1] == 2)
@@ -69,18 +77,20 @@ enum SystemFontPorter {
             for face in 0..<count {
                 let r = ByteReader(data: data, offset: 12 + face * 4)
                 let faceOffset = r.u32()
-                let nameIndex = min(face, postScriptNames.count - 1)
+                let nameIndex = min(face, names.count - 1)
                 guard portFace(&data, sfntOffset: faceOffset,
-                               postScript: postScriptNames[nameIndex], style: styleNames[nameIndex]) else { return nil }
+                               postScript: names[nameIndex], style: styleNames[nameIndex], family: family) else { return nil }
+                if let systemMetrics { _ = matchSystemMetrics(&data, sfntOffset: faceOffset, system: systemMetrics) }
             }
             return data
         }
         guard isTrueType || magic == "OTTO" || magic == "true" || magic == "typ1" else { return nil }
-        guard portFace(&data, sfntOffset: 0, postScript: postScriptNames[0], style: styleNames[0]) else { return nil }
+        guard portFace(&data, sfntOffset: 0, postScript: names[0], style: styleNames[0], family: family) else { return nil }
+        if let systemMetrics { _ = matchSystemMetrics(&data, system: systemMetrics) }
         return data
     }
 
-    private static func portFace(_ data: inout Data, sfntOffset: Int, postScript: String, style: String) -> Bool {
+    private static func portFace(_ data: inout Data, sfntOffset: Int, postScript: String, style: String, family: String) -> Bool {
         var r = ByteReader(data: data, offset: sfntOffset + 4)
         let numTables = r.u16()
         guard numTables > 0, numTables < 64 else { return false }
@@ -150,6 +160,146 @@ enum SystemFontPorter {
         // it); length shrinks to the new table.
         u32(&data, record + 12, table.count)
         return true
+    }
+
+    // MARK: - Metrics
+
+    struct VerticalMetrics {
+        var unitsPerEm: Int
+        var ascent: Int      // hhea ascender
+        var descent: Int     // hhea descender (negative)
+        var lineGap: Int
+        var typoAscent: Int
+        var typoDescent: Int
+        var typoLineGap: Int
+        var winAscent: Int
+        var winDescent: Int
+    }
+
+    private static func tableRecord(_ data: Data, sfntOffset: Int, _ wanted: String) -> (offset: Int, length: Int)? {
+        let r = ByteReader(data: data, offset: sfntOffset + 4)
+        let numTables = r.u16()
+        guard numTables > 0, numTables < 64 else { return nil }
+        for i in 0..<numTables {
+            let rec = sfntOffset + 12 + i * 16
+            if tag(data, rec) == wanted {
+                let off = ByteReader(data: data, offset: rec + 8).u32()
+                let len = ByteReader(data: data, offset: rec + 12).u32()
+                return (off, len)
+            }
+        }
+        return nil
+    }
+
+    static func verticalMetrics(_ data: Data, sfntOffset: Int = 0) -> VerticalMetrics? {
+        guard let head = tableRecord(data, sfntOffset: sfntOffset, "head"),
+              let hhea = tableRecord(data, sfntOffset: sfntOffset, "hhea") else { return nil }
+        let units = ByteReader(data: data, offset: head.offset + 18).u16()
+        let hr = ByteReader(data: data, offset: hhea.offset + 4)
+        let ascent = hr.u16(), descent = hr.u16(), gap = hr.u16()
+        func signed(_ v: Int) -> Int { v >= 0x8000 ? v - 0x10000 : v }
+        var m = VerticalMetrics(unitsPerEm: units, ascent: signed(ascent), descent: signed(descent), lineGap: signed(gap),
+                                typoAscent: signed(ascent), typoDescent: signed(descent), typoLineGap: signed(gap),
+                                winAscent: ascent, winDescent: abs(descent))
+        if let os2 = tableRecord(data, sfntOffset: sfntOffset, "OS/2"), os2.length >= 78 {
+            let r = ByteReader(data: data, offset: os2.offset + 68)
+            m.typoAscent = signed(r.u16())
+            m.typoDescent = signed(r.u16())
+            m.typoLineGap = signed(r.u16())
+            m.winAscent = r.u16()
+            m.winDescent = r.u16()
+        }
+        return m
+    }
+
+    /// Rescales a font's vertical metrics (hhea and OS/2) to the system font's
+    /// proportions so line heights and baselines stay where SF puts them.
+    static func matchSystemMetrics(_ data: inout Data, sfntOffset: Int = 0, system: VerticalMetrics) -> Bool {
+        guard let mine = verticalMetrics(data, sfntOffset: sfntOffset), mine.unitsPerEm > 0,
+              let hhea = tableRecord(data, sfntOffset: sfntOffset, "hhea") else { return false }
+        let scale = Double(mine.unitsPerEm) / Double(system.unitsPerEm)
+        func scaled(_ v: Int) -> Int { Int((Double(v) * scale).rounded()) }
+        let ascent = scaled(system.ascent), descent = scaled(system.descent), gap = scaled(system.lineGap)
+        func put16(_ value: Int, _ at: Int) { u16(&data, at, value & 0xffff) }
+        put16(ascent, hhea.offset + 4)
+        put16(descent, hhea.offset + 6)
+        put16(gap, hhea.offset + 8)
+        if let os2 = tableRecord(data, sfntOffset: sfntOffset, "OS/2"), os2.length >= 78 {
+            put16(scaled(system.typoAscent), os2.offset + 68)
+            put16(scaled(system.typoDescent), os2.offset + 70)
+            put16(scaled(system.typoLineGap), os2.offset + 72)
+            put16(scaled(system.winAscent), os2.offset + 74)
+            put16(scaled(system.winDescent), os2.offset + 76)
+        }
+        return true
+    }
+
+    // MARK: - Coverage
+
+    struct Coverage {
+        var latinMissing: [String]
+        var cjkSampleMissing: Int
+        var latinComplete: Bool { latinMissing.isEmpty }
+    }
+
+    private static func covered(_ data: Data, cmapOffset: Int, codepoint: Int) -> Bool {
+        let r = ByteReader(data: data, offset: cmapOffset)
+        let numTables = r.u16()
+        var subtables: [(platform: Int, encoding: Int, offset: Int)] = []
+        for _ in 0..<numTables {
+            let platform = r.u16(), encoding = r.u16(), offset = r.u32()
+            subtables.append((platform, encoding, offset))
+        }
+        func lookup(_ sub: Int, _ cp: Int) -> Bool {
+            let base = cmapOffset + sub
+            let format = ByteReader(data: data, offset: base).u16()
+            switch format {
+            case 4:
+                let segCountX2 = ByteReader(data: data, offset: base + 6).u16()
+                let segCount = segCountX2 / 2
+                let endBase = base + 14, startBase = endBase + segCountX2 + 2
+                for i in 0..<segCount {
+                    let end = ByteReader(data: data, offset: endBase + i * 2).u16()
+                    if cp > end { continue }
+                    let start = ByteReader(data: data, offset: startBase + i * 2).u16()
+                    return cp >= start
+                }
+                return false
+            case 12:
+                let nGroups = ByteReader(data: data, offset: base + 12).u32()
+                for i in 0..<nGroups {
+                    let g = ByteReader(data: data, offset: base + 16 + i * 12)
+                    let start = g.u32(), end = g.u32()
+                    if cp >= start && cp <= end { return true }
+                    if cp < start { return false }
+                }
+                return false
+            default:
+                return false
+            }
+        }
+        for sub in subtables {
+            if sub.platform == 3 && (sub.encoding == 1 || sub.encoding == 10) {
+                return lookup(sub.offset, codepoint)
+            }
+        }
+        for sub in subtables {
+            if sub.platform == 0 { return lookup(sub.offset, codepoint) }
+        }
+        return false
+    }
+
+    /// Checks printable ASCII plus a sample of common CJK ideographs.
+    static func coverage(_ data: Data) -> Coverage? {
+        guard let cmap = tableRecord(data, sfntOffset: 0, "cmap") else { return nil }
+        var missing: [String] = []
+        for cp in 0x21...0x7e where !covered(data, cmapOffset: cmap.offset, codepoint: cp) {
+            missing.append(String(UnicodeScalar(cp)!))
+        }
+        let sample: [Int] = [0x7684, 0x4e00, 0x662f, 0x5728, 0x6211, 0x6709, 0x4eba, 0x4ed6, 0x8fd9, 0x4e2d, 0x5927, 0x6765, 0x4e0a, 0x56fd, 0x5230, 0x8bf4, 0x4eec, 0x4e3a, 0x5b50, 0x548c, 0x5730, 0x4e5f, 0x9053, 0x65f6, 0x8981, 0x5c31, 0x4e0b, 0x4f1a, 0x5bb6, 0x53ef, 0x4ee5, 0x5bf9, 0x5c0f, 0x4e86, 0x5f88, 0x597d, 0x91cd, 0x65b0, 0x8bbe, 0x7f6e, 0x66f4, 0x65b0]
+        var cjkMissing = 0
+        for cp in sample where !covered(data, cmapOffset: cmap.offset, codepoint: cp) { cjkMissing += 1 }
+        return Coverage(latinMissing: missing, cjkSampleMissing: cjkMissing)
     }
 
     /// Human-readable PostScript names found in the first face, for status.

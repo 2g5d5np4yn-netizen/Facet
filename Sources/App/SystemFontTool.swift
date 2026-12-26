@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 
 enum SystemFontTarget: String, CaseIterable, Identifiable {
     case regular
+    case chinese
     case mono
     case italic
     case emoji
@@ -21,6 +22,7 @@ enum SystemFontTarget: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .regular: return L("Regular")
+        case .chinese: return L("Chinese")
         case .mono: return L("Mono")
         case .italic: return L("Italic")
         case .emoji: return L("Emoji")
@@ -30,11 +32,23 @@ enum SystemFontTarget: String, CaseIterable, Identifiable {
     var systemPath: String {
         switch self {
         case .regular: return "/System/Library/Fonts/Core/SFUI.ttf"
+        case .chinese:
+            // PingFang is the Chinese system font, not SFUI. The CoreUI copy
+            // is the one used by the system UI; CorePrivate is the newer
+            // FontServices registry location on some iOS 27 builds.
+            let paths = [
+                "/System/Library/Fonts/CoreUI/PingFang.ttc",
+                "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc",
+            ]
+            return paths.first(where: { FileManager.default.fileExists(atPath: $0) }) ?? paths[0]
         case .mono: return "/System/Library/Fonts/Core/SFUIMono.ttf"
         case .italic: return "/System/Library/Fonts/Core/SFUIItalic.ttf"
         case .emoji: return "/System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc"
         }
     }
+
+    var postScriptBase: String { self == .chinese ? ".PingFangSC" : ".SFUI" }
+    var fontFamily: String { self == .chinese ? "PingFang SC" : "SF UI" }
 }
 
 struct ImportedLocalFont: Identifiable, Codable, Equatable {
@@ -122,8 +136,9 @@ final class SystemFontCatalogStore: ObservableObject {
         // CoreText only picks the font up as the system font when its faces
         // carry the SF PostScript names, so rewrite the name table on import.
         var name = url.deletingPathExtension().lastPathComponent
+        let reference = try? Data(contentsOf: URL(fileURLWithPath: SystemFontTarget.regular.systemPath))
         if let raw = try? Data(contentsOf: destination),
-           let ported = SystemFontPorter.portToSystemUI(raw) {
+           let ported = SystemFontPorter.portToSystemUI(raw, matching: reference) {
             try ported.write(to: destination, options: .atomic)
             name += " ✓"
         }
@@ -137,8 +152,9 @@ final class SystemFontCatalogStore: ObservableObject {
     /// PostScript names; port them in place once (same file size).
     func portExistingFonts() {
         for font in localFonts where !font.name.hasSuffix("✓") {
+            let reference = try? Data(contentsOf: URL(fileURLWithPath: SystemFontTarget.regular.systemPath))
             guard let raw = try? Data(contentsOf: URL(fileURLWithPath: font.path)),
-                  let ported = SystemFontPorter.portToSystemUI(raw) else { continue }
+                  let ported = SystemFontPorter.portToSystemUI(raw, matching: reference) else { continue }
             try? ported.write(to: URL(fileURLWithPath: font.path), options: .atomic)
             if let idx = localFonts.firstIndex(where: { $0.path == font.path }) {
                 localFonts[idx] = ImportedLocalFont(name: font.name + " ✓", path: font.path)
@@ -524,6 +540,17 @@ struct SystemFontTool: View {
                 Text(ByteCountFormatter.string(fromByteCount: fontSize, countStyle: .file))
                     .font(.caption)
                     .foregroundStyle(fits ? Color.secondary : Color.red)
+                if let raw = try? Data(contentsOf: URL(fileURLWithPath: font.path)),
+                   let cov = SystemFontPorter.coverage(raw) {
+                    Text(cov.cjkSampleMissing == 0 ? L("Latin + Chinese glyphs") : L("Latin only; Chinese falls back to the system font"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    if !cov.latinComplete {
+                        Text(L("Missing characters") + ": " + cov.latinMissing.joined())
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                }
             }
             Spacer()
             Button {
@@ -540,7 +567,17 @@ struct SystemFontTool: View {
     private func applyFont(url: URL, name: String, targetPath: String) {
         isApplying = true
         statusBanner = nil
-        registry.stageOrWriteFileAsync(sourceURL: url, targetPath: targetPath, label: "font-\(name)") { result in
+        var source = url
+        if let raw = try? Data(contentsOf: url),
+           let reference = try? Data(contentsOf: URL(fileURLWithPath: targetPath)),
+           let ported = SystemFontPorter.portToSystemUI(raw, matching: reference,
+                                                        postScriptBase: target.postScriptBase,
+                                                        family: target.fontFamily) {
+            let processed = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("facet-font-" + url.lastPathComponent)
+            try? ported.write(to: processed, options: .atomic)
+            source = processed
+        }
+        registry.stageOrWriteFileAsync(sourceURL: source, targetPath: targetPath, label: "font-\(name)") { result in
             isApplying = false
             var extra = ""
             if result.ok {
