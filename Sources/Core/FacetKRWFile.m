@@ -676,11 +676,12 @@ FOUNDATION_EXPORT int FacetKRWFileMakeDescriptorWritable(int fd) {
             return -8;
         }
         if ((uint32_t)header == 0) {
-            uint64_t bumped = header + 1;
-            FacetLog(@"fg: v_writecount 0x%llx -> 0x%llx", (unsigned long long)header,
+            // max carrier only: sets bit 0 without a zero store (see above).
+            uint64_t bumped = header | 1ULL;
+            FacetLog(@"fg: v_writecount 0x%llx -> 0x%llx (max carrier)", (unsigned long long)header,
                      (unsigned long long)bumped);
-            int status = krw_kwrite64_exact(vnode + kVnodeVWritecount, bumped);
-            FacetLog(@"fg: writecount exact write returned %d", status);
+            int status = krw_kmax64(vnode + kVnodeVWritecount, bumped);
+            FacetLog(@"fg: writecount max write returned %d", status);
             if (status != KRWStatusOK) {
                 FacetSetError(@"v_writecount bump failed (%d): %@", status, krw_last_error());
                 return -8;
@@ -798,14 +799,18 @@ FOUNDATION_EXPORT int FacetKRWFileUnlockSystemDescriptor(int fd) {
             FacetSetError(@"v_writecount word 0x%llx implausible", (unsigned long long)word);
             return -7;
         }
-        uint64_t bumped = (uint32_t)word > 0 ? word : word + 1;
+        // The max carrier alone sets bit 0 (0 -> 1); the high half stays.
+        // No zero carrier here: after a zero store the gadget also reads
+        // target+0x100/+0x108 as an array, and on a vnode those are live
+        // pointers, which faults intermittently.
+        uint64_t bumped = word | 1ULL;
         if (bumped == word) {
             FacetLog(@"sys: v_writecount already positive (0x%llx)", (unsigned long long)word);
         } else {
-            FacetLog(@"sys: v_writecount 0x%llx -> 0x%llx", (unsigned long long)word,
+            FacetLog(@"sys: v_writecount 0x%llx -> 0x%llx (max carrier)", (unsigned long long)word,
                      (unsigned long long)bumped);
-            status = krw_kwrite64_exact(vnode + kVnodeVWritecount, bumped);
-            FacetLog(@"sys: writecount exact write returned %d", status);
+            status = krw_kmax64(vnode + kVnodeVWritecount, bumped);
+            FacetLog(@"sys: writecount max write returned %d", status);
             if (status != KRWStatusOK) {
                 FacetSetError(@"v_writecount bump failed (%d): %@", status, krw_last_error());
                 return -8;
