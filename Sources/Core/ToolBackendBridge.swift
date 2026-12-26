@@ -20,9 +20,8 @@ struct ToolOperationResult {
 }
 
 /// Pluggable backend interface for tools that generate patched configuration,
-/// font, asset, or material files. By default this runs in local preview/staging
-/// mode (writing generated artifacts into the app's Documents directory) until a
-/// platform file-provider backend is attached.
+/// font, asset, or material files. The active implementation writes the real
+/// system file through KRW; there is no local-staging fallback.
 protocol SystemToolBackend: AnyObject {
     var displayName: String { get }
     var isSystemWriteAvailable: Bool { get }
@@ -82,6 +81,16 @@ final class ToolBackendRegistry: ObservableObject {
         }
     }
 
+    /// Async wrapper over `stageOrWriteAsync` so callers can sequence multi-file
+    /// writes cleanly on the serialized KRW queue while reporting UI progress.
+    func stageOrWriteAsync(data: Data, targetPath: String, label: String) async -> ToolOperationResult {
+        await withCheckedContinuation { continuation in
+            stageOrWriteAsync(data: data, targetPath: targetPath, label: label) { result in
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
     func stageOrWriteFileAsync(sourceURL: URL, targetPath: String, label: String,
                                completion: @escaping @MainActor (ToolOperationResult) -> Void) {
         guard let data = try? Data(contentsOf: sourceURL) else {
@@ -91,56 +100,6 @@ final class ToolBackendRegistry: ObservableObject {
             return
         }
         stageOrWriteAsync(data: data, targetPath: targetPath, label: label, completion: completion)
-    }
-}
-
-/// Safe default backend that reads readable local files and stages generated
-/// outputs into `Documents/FacetStaged/` for inspection or sharing.
-final class LocalStagingToolBackend: SystemToolBackend {
-    var displayName: String { L("Preview / Local Staging") }
-    var isSystemWriteAvailable: Bool { false }
-
-    private var stagingRoot: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dir = docs.appendingPathComponent("FacetStaged", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    func readFile(at path: String) -> Data? {
-        try? Data(contentsOf: URL(fileURLWithPath: path))
-    }
-
-    func stageOrWrite(data: Data, targetPath: String, label: String) -> ToolOperationResult {
-        let safeName = Self.sanitizedFilename(from: targetPath, fallback: label)
-        let destination = stagingRoot.appendingPathComponent(safeName)
-        do {
-            try data.write(to: destination, options: .atomic)
-            let msg = String(
-                format: L("Preview mode: staged %d bytes to %@"),
-                data.count,
-                destination.lastPathComponent
-            )
-            return ToolOperationResult(ok: true, message: msg, stagedURL: destination)
-        } catch {
-            return ToolOperationResult(ok: false, message: error.localizedDescription)
-        }
-    }
-
-    func stageOrWriteFile(sourceURL: URL, targetPath: String, label: String) -> ToolOperationResult {
-        do {
-            let data = try Data(contentsOf: sourceURL)
-            return stageOrWrite(data: data, targetPath: targetPath, label: label)
-        } catch {
-            return ToolOperationResult(ok: false, message: error.localizedDescription)
-        }
-    }
-
-    private static func sanitizedFilename(from path: String, fallback: String) -> String {
-        let base = (path as NSString).lastPathComponent
-        let raw = base.isEmpty ? fallback : base
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
-        return String(raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
     }
 }
 

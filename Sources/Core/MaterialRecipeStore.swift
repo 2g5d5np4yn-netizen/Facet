@@ -69,10 +69,12 @@ enum MaterialSurfaceTarget: String, CaseIterable, Identifiable {
             return [
                 "/System/Library/PrivateFrameworks/SpringBoardHome.framework/folderDark.materialrecipe",
                 "/System/Library/PrivateFrameworks/SpringBoardHome.framework/folderLight.materialrecipe",
+                "/System/Library/PrivateFrameworks/SpringBoardHome.framework/folderDarkSimplified.materialrecipe",
             ]
         case .folderBlur:
             return [
                 "/System/Library/PrivateFrameworks/SpringBoardHome.framework/folderExpandedBackgroundHome.materialrecipe",
+                "/System/Library/PrivateFrameworks/SpringBoardHome.framework/folderExpandedBackgroundHomeSimplified.materialrecipe",
                 "/System/Library/PrivateFrameworks/SpringBoardHome.framework/homeScreenOverlay.materialrecipe",
             ]
         case .ccModules:
@@ -170,6 +172,93 @@ enum MaterialRecipeBuilder {
         return data
     }
 
+    private static func numeric(_ value: Any?) -> Double? {
+        if let number = value as? NSNumber { return number.doubleValue }
+        if let number = value as? Double { return number }
+        if let number = value as? Int { return Double(number) }
+        return nil
+    }
+
+    /// True when a recipe is the transparent/zero-blur state that the
+    /// "Disabled" presets write. Used to rehydrate the UI from the real files
+    /// instead of guessing from in-memory state.
+    static func isTransparentRecipe(_ data: Data) -> Bool {
+        guard let object = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let root = object as? [String: Any],
+              let base = root["baseMaterial"] as? [String: Any],
+              let tinting = base["tinting"] as? [String: Any],
+              let filtering = base["materialFiltering"] as? [String: Any],
+              let alpha = numeric(tinting["tintAlpha"]),
+              let blur = numeric(filtering["blurRadius"]) else { return false }
+        return alpha <= 0.001 && blur <= 0.001
+    }
+
+    /// Lara's ColorSwapManager.setColor for visual stylesets. Unlike
+    /// dirtyZero, this keeps the original plist structure and replaces its
+    /// filtering/tinting values instead of invalidating the whole file.
+    static func buildClearedVisualStyleSet(original: Data) throws -> Data {
+        guard var plist = try PropertyListSerialization.propertyList(
+            from: original, options: [], format: nil) as? [String: Any] else {
+            throw BuilderError.serializationFailed
+        }
+        plist["materialSettingsVersion"] = nil
+        plist["visualStyleSetVersion"] = nil
+        plist["MdC"] = nil
+
+        // SpringBoard Customizer uses .gray.opacity(0), blur 0.
+        let tinting: [String: Any] = [
+            "tintAlpha": 0.0,
+            "tintColor": [
+                "alpha": 0.0,
+                "red": 0.5,
+                "green": 0.5,
+                "blue": 0.5,
+            ],
+        ]
+        let filtering: [String: Any] = [
+            "blurRadius": 0,
+            "tinting": tinting,
+        ]
+
+        func changeValue(_ dict: [String: Any], key: String, newName: String, value: Any) -> [String: Any] {
+            var result = dict
+            for (name, oldValue) in dict {
+                if name == key {
+                    result[name] = nil
+                    result[newName] = value
+                } else if let child = oldValue as? [String: Any] {
+                    result[name] = changeValue(child, key: key, newName: newName, value: value)
+                }
+            }
+            return result
+        }
+        plist = changeValue(plist, key: "blurRadius", newName: "blurRadius", value: 0)
+        plist = changeValue(plist, key: "materialFiltering", newName: "materialFiltering", value: filtering)
+        plist = changeValue(plist, key: "filtering", newName: "tinting", value: tinting)
+        return try padBinaryPlist(plist, toExactSize: original.count)
+    }
+
+    static func isClearedVisualStyleSet(_ data: Data) -> Bool {
+        guard let plist = try? PropertyListSerialization.propertyList(
+            from: data, options: [], format: nil) as? [String: Any] else { return false }
+        func cleared(_ dict: [String: Any]) -> Bool {
+            if let tinting = dict["tinting"] as? [String: Any],
+               let alpha = numeric(tinting["tintAlpha"]), alpha <= 0.001,
+               let filtering = dict["materialFiltering"] as? [String: Any],
+               let blur = numeric(filtering["blurRadius"]), blur <= 0.001 {
+                return true
+            }
+            if let filtering = dict["materialFiltering"] as? [String: Any],
+               let nested = filtering["tinting"] as? [String: Any],
+               let alpha = numeric(nested["tintAlpha"]), alpha <= 0.001,
+               let blur = numeric(filtering["blurRadius"]), blur <= 0.001 {
+                return true
+            }
+            return dict.values.contains { ($0 as? [String: Any]).map(cleared) ?? false }
+        }
+        return cleared(plist)
+    }
+
     static func padBinaryPlist(_ plist: [String: Any], toExactSize targetSize: Int) throws -> Data {
         var working = plist
         guard var data = try? PropertyListSerialization.data(
@@ -212,6 +301,13 @@ struct UIMaterialPreset: Identifiable, Hashable {
     let title: String
     let icon: String
     let paths: [String]
+    /// When set, the preset disables the surface by writing a transparent
+    /// material recipe of the same byte size (Lara SpringBoard Customizer
+    /// behavior) rather than zeroing arbitrary files.
+    var surface: MaterialSurfaceTarget? = nil
+    /// Lara dirtyZero: invalidate the complete file instead of constructing a
+    /// transparent material recipe. These are not interchangeable on iOS 27.
+    var dirtyZero: Bool = false
 }
 
 struct UIMaterialPresetSection: Identifiable {
@@ -219,6 +315,113 @@ struct UIMaterialPresetSection: Identifiable {
     let title: String
     let icon: String
     let presets: [UIMaterialPreset]
+}
+
+/// Persists the first-seen original bytes of every material / UI preset file
+/// before Facet modifies it. The backups are what "Restore Defaults" writes
+/// back, so they must be created before the first mutation and must never be
+/// overwritten by a later modified state.
+enum MaterialBackupStore {
+    private static var rootURL: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent("FacetMaterialBackups", isDirectory: true)
+    }
+
+    private static func fileName(for path: String) -> String {
+        let encoded = Data(path.utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+        return encoded + ".orig"
+    }
+
+    private static func path(from fileName: String) -> String? {
+        var encoded = fileName
+        if encoded.hasSuffix(".orig") { encoded.removeLast(5) }
+        encoded = encoded.replacingOccurrences(of: "_", with: "/")
+            .replacingOccurrences(of: "-", with: "+")
+        guard let data = Data(base64Encoded: encoded) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func backupURL(for path: String) -> URL {
+        rootURL.appendingPathComponent(fileName(for: path))
+    }
+
+    static func hasBackup(for path: String) -> Bool {
+        FileManager.default.fileExists(atPath: backupURL(for: path).path)
+    }
+
+    static func saveOriginalIfNeeded(path: String, data: Data) {
+        guard !hasBackup(for: path) else { return }
+        let dir = rootURL
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: backupURL(for: path), options: .atomic)
+    }
+
+    static func original(for path: String) -> Data? {
+        try? Data(contentsOf: backupURL(for: path))
+    }
+
+    static func savedPaths() -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: rootURL.path)) ?? []
+        return names.compactMap { path(from: $0) }.sorted()
+    }
+}
+
+enum MaterialOperationLog {
+    private static let lock = NSLock()
+    private static var url: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("FacetMaterialOps.log")
+    }
+
+    static func append(_ message: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let line = "[\(stamp)] \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        let existing = (try? Data(contentsOf: url)) ?? Data()
+        try? (existing + data).write(to: url, options: .atomic)
+    }
+}
+
+/// Reads the live files to reconstruct which "Disabled" presets are
+/// currently applied. This is the source of truth when the page is reopened;
+/// the in-memory toggle set starts empty and must not pretend an active effect
+/// is off (or vice versa).
+enum MaterialPresetState {
+    static func isDisabled(data: Data, path: String, surface: MaterialSurfaceTarget?) -> Bool {
+        guard !data.isEmpty else { return false }
+        if data.allSatisfy({ $0 == 0 }) { return true }
+        if path.hasSuffix(".materialrecipe"), surface != nil {
+            return MaterialRecipeBuilder.isTransparentRecipe(data)
+        }
+        if path.hasSuffix(".visualstyleset"), surface != nil {
+            return MaterialRecipeBuilder.isClearedVisualStyleSet(data)
+        }
+        return false
+    }
+
+    static func isActive(_ preset: UIMaterialPreset) -> Bool {
+        var checked = 0
+        for path in preset.paths {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { continue }
+            checked += 1
+            if !isDisabled(data: data, path: path, surface: preset.surface) { return false }
+        }
+        return checked > 0
+    }
+
+    static func activePresetIDs() -> Set<String> {
+        var result: Set<String> = []
+        for section in UIMaterialPresetCatalog.sections {
+            for preset in section.presets where isActive(preset) {
+                result.insert(preset.id)
+            }
+        }
+        return result
+    }
 }
 
 enum UIMaterialPresetCatalog {
@@ -230,22 +433,41 @@ enum UIMaterialPresetCatalog {
                 icon: "house",
                 presets: [
                     UIMaterialPreset(
+                        id: "clear_pod_bg",
+                        title: L("Clear Library Pod Background"),
+                        icon: "square.stack",
+                        paths: MaterialSurfaceTarget.appLibrary.targetPaths,
+                        surface: .appLibrary
+                    ),
+                    UIMaterialPreset(
+                        id: "clear_folder_blur",
+                        title: L("Clear Folder Expanded Blur"),
+                        icon: "folder.circle",
+                        paths: MaterialSurfaceTarget.folderBlur.targetPaths,
+                        surface: .folderBlur
+                    ),
+                    UIMaterialPreset(
                         id: "hide_dock_bg",
                         title: L("Hide Dock Background"),
                         icon: "dock.rectangle",
-                        paths: MaterialSurfaceTarget.dock.targetPaths
+                        paths: MaterialSurfaceTarget.dock.targetPaths,
+                        surface: .dock,
+                        dirtyZero: true
                     ),
                     UIMaterialPreset(
                         id: "clear_folder_bg",
                         title: L("Clear Folder Backgrounds"),
                         icon: "folder",
-                        paths: MaterialSurfaceTarget.folder.targetPaths
+                        paths: MaterialSurfaceTarget.folder.targetPaths,
+                        surface: .folder,
+                        dirtyZero: true
                     ),
                     UIMaterialPreset(
                         id: "clear_app_library_bg",
                         title: L("Clear App Library Background"),
                         icon: "square.dashed",
-                        paths: ["/System/Library/PrivateFrameworks/SpringBoardHome.framework/coplanarLeadingTrailingBackgroundBlur.materialrecipe"]
+                        paths: ["/System/Library/PrivateFrameworks/SpringBoardHome.framework/coplanarLeadingTrailingBackgroundBlur.materialrecipe"],
+                        dirtyZero: true
                     ),
                     UIMaterialPreset(
                         id: "clear_spotlight_bg",
@@ -254,7 +476,8 @@ enum UIMaterialPresetCatalog {
                         paths: [
                             "/System/Library/PrivateFrameworks/SpringBoardHome.framework/knowledgeBackgroundDarkZoomed.descendantrecipe",
                             "/System/Library/PrivateFrameworks/SpringBoardHome.framework/knowledgeBackgroundZoomed.descendantrecipe",
-                        ]
+                        ],
+                        dirtyZero: true
                     ),
                 ]
             ),
@@ -267,13 +490,15 @@ enum UIMaterialPresetCatalog {
                         id: "clear_passcode_bg",
                         title: L("Clear Passcode Background"),
                         icon: "ellipsis.rectangle",
-                        paths: ["/System/Library/PrivateFrameworks/CoverSheet.framework/dashBoardPasscodeBackground.materialrecipe"]
+                        paths: ["/System/Library/PrivateFrameworks/CoverSheet.framework/dashBoardPasscodeBackground.materialrecipe"],
+                        dirtyZero: true
                     ),
                     UIMaterialPreset(
                         id: "hide_home_bar",
                         title: L("Hide Home Bar"),
                         icon: "line.3.horizontal",
-                        paths: ["/System/Library/PrivateFrameworks/MaterialKit.framework/Assets.car"]
+                        paths: ["/System/Library/PrivateFrameworks/MaterialKit.framework/Assets.car"],
+                        dirtyZero: true
                     ),
                 ]
             ),
@@ -286,19 +511,46 @@ enum UIMaterialPresetCatalog {
                         id: "clear_notif_bg",
                         title: L("Clear Notification & Widget Backgrounds"),
                         icon: "platter.filled.top.iphone",
-                        paths: MaterialSurfaceTarget.notifications.targetPaths
+                        paths: MaterialSurfaceTarget.notifications.targetPaths,
+                        surface: .notifications,
+                        dirtyZero: true
                     ),
                     UIMaterialPreset(
                         id: "clear_switcher_bg",
                         title: L("Clear App Switcher Blur"),
                         icon: "switch.programmable",
-                        paths: MaterialSurfaceTarget.appSwitcher.targetPaths
+                        paths: MaterialSurfaceTarget.appSwitcher.targetPaths,
+                        surface: .appSwitcher,
+                        dirtyZero: true
                     ),
                     UIMaterialPreset(
                         id: "clear_cc_bg",
                         title: L("Clear Control Center Background"),
                         icon: "square.grid.2x2",
-                        paths: MaterialSurfaceTarget.ccBackground.targetPaths
+                        paths: MaterialSurfaceTarget.ccBackground.targetPaths,
+                        surface: .ccBackground,
+                        dirtyZero: true
+                    ),
+                    UIMaterialPreset(
+                        id: "clear_cc_modules",
+                        title: L("Clear Control Center Modules"),
+                        icon: "switch.2",
+                        paths: MaterialSurfaceTarget.ccModules.targetPaths,
+                        surface: .ccModules
+                    ),
+                    UIMaterialPreset(
+                        id: "clear_notif_shadow",
+                        title: L("Clear Notification Shadow"),
+                        icon: "shadow",
+                        paths: MaterialSurfaceTarget.notificationShadow.targetPaths,
+                        surface: .notificationShadow
+                    ),
+                    UIMaterialPreset(
+                        id: "disable_shortcut_banner",
+                        title: L("Disable Shortcut Banner"),
+                        icon: "rectangle.and.text.magnifyingglass",
+                        paths: ["/System/Library/PrivateFrameworks/SpringBoard.framework/BannersAuthorizedBundleIDs.plist"],
+                        dirtyZero: true
                     ),
                 ]
             ),
@@ -311,13 +563,15 @@ enum UIMaterialPresetCatalog {
                         id: "mute_charge",
                         title: L("Disable Charge Sound"),
                         icon: "bolt",
-                        paths: ["/System/Library/Audio/UISounds/connect_power.caf"]
+                        paths: ["/System/Library/Audio/UISounds/connect_power.caf"],
+                        dirtyZero: true
                     ),
                     UIMaterialPreset(
                         id: "mute_low_battery",
                         title: L("Disable Low Battery Sound"),
                         icon: "battery.25",
-                        paths: ["/System/Library/Audio/UISounds/low_power.caf"]
+                        paths: ["/System/Library/Audio/UISounds/low_power.caf"],
+                        dirtyZero: true
                     ),
                     UIMaterialPreset(
                         id: "mute_payment",
@@ -326,7 +580,8 @@ enum UIMaterialPresetCatalog {
                         paths: [
                             "/System/Library/Audio/UISounds/payment_success.caf",
                             "/System/Library/Audio/UISounds/payment_failure.caf",
-                        ]
+                        ],
+                        dirtyZero: true
                     ),
                 ]
             ),

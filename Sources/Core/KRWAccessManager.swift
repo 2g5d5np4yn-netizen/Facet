@@ -7,6 +7,7 @@
 
 import Combine
 import Foundation
+import UIKit
 
 enum KRWAccessState: Equatable {
     case inactive
@@ -58,10 +59,48 @@ final class KRWAccessManager: ObservableObject {
 
     private let queue = DispatchQueue(label: "com.huami.facet.krwaccess", qos: .userInitiated)
     private var cancellables = Set<AnyCancellable>()
-    private var started = false
     private var waitingForTerminus = false
 
+    private var backgroundCleanupInProgress = false
+
     private init() {}
+
+    /// Park every kernel-backed user before iOS suspends the process. ANE can
+    /// continue dereferencing its last target after the UI disappears, so a
+    /// bulk session must not remain open across the background transition.
+    func prepareForBackground() {
+        guard !backgroundCleanupInProgress else { return }
+        guard state != .inactive || FacetKRWFileIsPrepared() || TerminusController.shared.phase != .idle else { return }
+        backgroundCleanupInProgress = true
+        busy = true
+        let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Facet.KRW.Park") { [weak self] in
+            // The ordered cleanup normally takes a few seconds. Expiration is
+            // only a final guard; the next foreground activation is fail-safe.
+            self?.backgroundCleanupInProgress = false
+        }
+        serialQueue.async { [weak self] in
+            guard let self else {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+                return
+            }
+            if FacetKRWFileIsPrepared() {
+                _ = FacetKRWFileEnd()
+            } else {
+                FacetKRWFileParkCarrier()
+            }
+            self.queue.async {
+                TerminusController.shared.shutdownForBackground {
+                    self.cancellables.removeAll()
+                    self.waitingForTerminus = false
+                    self.set(.inactive, L("System file access parked for background"))
+                    self.runPending(false)
+                    self.busy = false
+                    self.backgroundCleanupInProgress = false
+                    UIApplication.shared.endBackgroundTask(backgroundTask)
+                }
+            }
+        }
+    }
 
     var isActive: Bool { state.isActive }
 
@@ -73,8 +112,11 @@ final class KRWAccessManager: ObservableObject {
     }
 
     func activate() {
-        guard !started else { return }
-        started = true
+        // A failed attempt must be retryable. The old one-shot `started` flag
+        // left the UI permanently disabled after a single failure.
+        guard !state.isActive, state != .initializing else { return }
+        cancellables.removeAll()
+        waitingForTerminus = false
         set(.initializing, L("Waiting for Terminus"))
         let controller = TerminusController.shared
         guard controller.isSupported else {
@@ -105,10 +147,20 @@ final class KRWAccessManager: ObservableObject {
         }
     }
 
-    /// Opt-out: activation runs on every launch unless the user turned it off.
+    /// Opt-in: do not touch ANE merely because the user opened Facet.
+    /// KRW initializes when a system-file page is opened (or from Kernel
+    /// Console), avoiding an unexpected Terminus panic on an idle app launch.
     func launchIfEnabled() {
         let defaults = UserDefaults.standard
-        let enabled = defaults.object(forKey: Self.autoActivateKey) as? Bool ?? true
+        // Older builds behaved as if auto-activation were enabled even before
+        // the preference existed. Migrate that implicit true once, while still
+        // allowing an explicit user opt-in from Kernel Console afterwards.
+        let defaultOffMigrationKey = "Facet.KRWAccess.autoActivate.defaultOff.v1"
+        if !defaults.bool(forKey: defaultOffMigrationKey) {
+            defaults.set(false, forKey: Self.autoActivateKey)
+            defaults.set(true, forKey: defaultOffMigrationKey)
+        }
+        let enabled = defaults.object(forKey: Self.autoActivateKey) as? Bool ?? false
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             guard enabled, self?.state == .inactive else { return }
             self?.activate()
@@ -338,9 +390,11 @@ final class KRWSystemToolBackend: SystemToolBackend {
         payload.withUnsafeBytes { raw in
             _ = memcpy(map, raw.baseAddress!, payload.count)
         }
-        let sync = msync(map, size, MS_SYNC)
+        // Lara vfs_overwritefile/vfs_zerofile leaves the mapped pages dirty
+        // and simply unmaps them. Do not msync here: on the sealed volume the
+        // sync can make the modified page-cache pages clean and reclaimable.
         munmap(map, size)
-        return ToolOperationResult(ok: true, message: "\(path): \(payload.count) bytes via page cache (msync=\(sync))")
+        return ToolOperationResult(ok: true, message: "\(path): \(payload.count) bytes via dirty page cache")
     }
 
     /// Writes in place without recreating the file so owner, mode and xattrs

@@ -5,7 +5,7 @@
 <h1 align="center">Facet</h1>
 
 <p align="center">
-  <a href="https://github.com/huami1314/Facet/releases/latest"><img src="https://img.shields.io/badge/version-0.2.6-blue" alt="Version"></a>
+  <a href="https://github.com/huami1314/Facet/releases/latest"><img src="https://img.shields.io/badge/version-0.3.0-blue" alt="Version"></a>
   <a href="#download"><img src="https://img.shields.io/badge/iOS-26.0%E2%80%9327.4%20beta-black?logo=apple" alt="Platform"></a>
   <a href="https://github.com/huami1314/Facet"><img src="https://img.shields.io/badge/Swift-SwiftUI-orange?logo=swift" alt="SwiftUI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue" alt="License"></a>
@@ -35,6 +35,7 @@ An iOS customization utility for Wallet card artwork, custom app icons, app badg
 | Call Recording Tones | Silence call recording start/stop disclosure tones, automatic backup & restore |
 | Shortcuts & Control Center | App Intents (Clear Badges & Respring, Clear All App Badges, Clear App Badge for a single app, Refresh SpringBoard) & iOS 18+ Control Center widgets |
 | Refresh SpringBoard | Built-in NeoSpring respring |
+| System Files & Fonts | Terminus ANE KRW, dynamic kernelcache/XPF profiles, system font replacement with original backups, material/UI presets, explicit Apply → Refresh flow, background-safe session parking |
 | Diagnostics & Languages | Built-in log viewer; English, Simplified Chinese, Traditional Chinese |
 
 ### Switch Operation & Verification Guide (PDF)

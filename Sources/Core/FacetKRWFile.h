@@ -18,6 +18,11 @@ FOUNDATION_EXPORT void FacetKRWFileSetDurableLog(const char * _Nullable path);
 /// the Terminus bulk-read session open for the following operations.
 FOUNDATION_EXPORT int FacetKRWFilePrepare(void);
 
+/// Attempts a SpringBoard restart via SBSRelaunchAction/FBSSystemService
+/// without the WebKit memory-pressure technique. Returns 0 if the action was
+/// submitted; callers must fall back if non-zero.
+FOUNDATION_EXPORT int FacetTryPrivateRespring(long long options);
+
 /// Patches the current process's sandbox extension tokens so the app's sandbox
 /// allows the paths used by the system tools. Requires FacetKRWFilePrepare().
 FOUNDATION_EXPORT int FacetKRWFileEscapeSandbox(void);

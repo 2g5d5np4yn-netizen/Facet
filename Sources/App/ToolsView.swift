@@ -84,12 +84,8 @@ struct ToolsView: View {
         [
             ToolEntry(icon: "textformat",
                       title: L("System Font Replacement"),
-                      detail: L("Replace system fonts and Emoji (VFS)"),
+                      detail: L("Replace system fonts and Emoji"),
                       destination: AnyView(SystemFontTool())),
-            ToolEntry(icon: "cpu",
-                      title: "MobileGestalt",
-                      detail: L("Dynamic Island, Apple Intelligence & custom keys"),
-                      destination: AnyView(MobileGestaltTool())),
             ToolEntry(icon: "nosign",
                       title: L("System OTA Updates"),
                       detail: L("Disable or restore iOS OTA automatic updates"),
@@ -111,7 +107,7 @@ struct ToolsView: View {
 
     var body: some View {
         List {
-            Section(L("System Utilities (Preview)")) {
+            Section(L("System Utilities")) {
                 NavigationLink {
                     KernelConsole()
                 } label: {
@@ -223,5 +219,281 @@ struct ToolRow: View {
             }
         }
         .padding(.vertical, 3)
+    }
+}
+
+/// Waits for kernel-backed system file access before showing a page that
+/// edits sealed system files. This prevents controls from looking ready (and
+/// failing when tapped) while Terminus is still initializing or after a failed
+/// attempt. Activation failures remain retryable.
+struct KRWAccessGate<Content: View>: View {
+    @ObservedObject private var access = KRWAccessManager.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var showErrorDetails = false
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        Group {
+            if access.isActive {
+                content()
+            } else {
+                waitingView
+            }
+        }
+        .onAppear {
+            if !access.isActive && access.state != .initializing {
+                access.activate()
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active && !access.isActive && access.state != .initializing {
+                access.activate()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var waitingView: some View {
+        VStack(spacing: 16) {
+            if case .failed(let message) = access.state {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 36))
+                    .foregroundStyle(.orange)
+                Text(L("System Access Unavailable"))
+                    .font(.headline)
+                Text(L("Unable to prepare system access right now. You can try again."))
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 300)
+                Button(L("Retry activation")) { access.activate() }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                if !message.isEmpty {
+                    DisclosureGroup(L("Details"), isExpanded: $showErrorDetails) {
+                        Text(message)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                            .textSelection(.enabled)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 320)
+                    .padding(.top, 4)
+                }
+            } else {
+                ProgressView()
+                    .controlSize(.large)
+                Text(L("Waiting for system file access"))
+                    .font(.headline)
+                Text(L("The page will open automatically once file access is ready."))
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 300)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+    }
+}
+
+/// Concise, product-grade operation feedback with optional collapsible
+/// technical details so raw paths and logs do not clutter the main UI.
+struct ToolOperationFeedback: Equatable {
+    enum Kind: Equatable {
+        case info
+        case success
+        case warning
+        case error
+    }
+
+    let kind: Kind
+    let title: String
+    var detail: String? = nil
+    var technicalDetails: String? = nil
+
+    var icon: String {
+        switch kind {
+        case .info: return "info.circle.fill"
+        case .success: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "xmark.octagon.fill"
+        }
+    }
+
+    var tint: Color {
+        switch kind {
+        case .info: return .accentColor
+        case .success: return .green
+        case .warning: return .orange
+        case .error: return .red
+        }
+    }
+}
+
+struct ToolFeedbackRow: View {
+    let feedback: ToolOperationFeedback
+    @State private var showDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: feedback.icon)
+                    .foregroundStyle(feedback.tint)
+                    .font(.body)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(feedback.title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    if let detail = feedback.detail, !detail.isEmpty {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let technical = feedback.technicalDetails, !technical.isEmpty {
+                DisclosureGroup(L("Details"), isExpanded: $showDetails) {
+                    Text(technical)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .padding(.top, 2)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Unified sticky bottom bar for tools that follow the Choose -> Apply ->
+/// Refresh SpringBoard flow. Never triggers a respring automatically.
+struct ToolActionBottomBar: View {
+    enum Mode {
+        case hidden
+        case busy(title: String, subtitle: String?)
+        case pending(title: String, subtitle: String, actionTitle: String, discardTitle: String?, onDiscard: (() -> Void)?, onApply: () -> Void)
+        case refreshReady(title: String, subtitle: String, actionTitle: String, onRefresh: () -> Void)
+    }
+
+    let mode: Mode
+
+    var body: some View {
+        Group {
+            switch mode {
+            case .hidden:
+                EmptyView()
+            case .busy(let title, let subtitle):
+                barContainer {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            if let subtitle, !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                    }
+                }
+            case .pending(let title, let subtitle, let actionTitle, let discardTitle, let onDiscard, let onApply):
+                barContainer {
+                    HStack(spacing: 10) {
+                        Image(systemName: "circle.badge.exclamationmark")
+                            .font(.title3)
+                            .foregroundStyle(.tint)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 4)
+                        if let discardTitle, let onDiscard {
+                            Button(discardTitle, action: onDiscard)
+                                .font(.subheadline)
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
+                                .fixedSize()
+                        }
+                        Button(action: onApply) {
+                            Text(actionTitle)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .fixedSize()
+                    }
+                }
+            case .refreshReady(let title, let subtitle, let actionTitle, let onRefresh):
+                barContainer {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 4)
+                        Button(action: onRefresh) {
+                            Text(actionTitle)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .fixedSize()
+                    }
+                }
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: stateKey)
+    }
+
+    private var stateKey: Int {
+        switch mode {
+        case .hidden: return 0
+        case .busy: return 1
+        case .pending: return 2
+        case .refreshReady: return 3
+        }
+    }
+
+    @ViewBuilder
+    private func barContainer<C: View>(@ViewBuilder content: () -> C) -> some View {
+        content()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
+            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }

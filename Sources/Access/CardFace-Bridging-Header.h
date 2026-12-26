@@ -4,3 +4,4 @@
 #import "krw.h"
 #import "target_profile.h"
 #import "FacetKRWFile.h"
+#import "FacetDynamicOffsets.h"

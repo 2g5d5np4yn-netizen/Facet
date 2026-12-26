@@ -10,7 +10,9 @@
 //
 
 #import "FacetKRWFile.h"
+#import "FacetDynamicOffsets.h"
 #import "krw.h"
+#import "target_profile.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +28,9 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#import <dlfcn.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 
 // Sandbox extension APIs used by the Terminus token path. These are the same
 // private symbols Hotd0gShim.m uses for its external token flow.
@@ -95,6 +100,7 @@ static BOOL gEscaped;
 static uint64_t gOurProc;
 static uint64_t gOurTask;
 static uint64_t gTaskMapAddress;
+static uint32_t gProcTaskOffset = kProcTask;
 
 static void FacetLog(NSString *format, ...) __attribute__((format(NSString, 1, 2)));
 // Every step is also appended to a durable on-disk log: when the kernel
@@ -239,19 +245,77 @@ static NSString *FacetSysctlString(const char *name) {
 static BOOL FacetCurrentTargetIsSupported(void) {
     NSString *machine = FacetSysctlString("hw.machine");
     NSString *build = FacetSysctlString("kern.osversion");
-    BOOL ok = [build isEqualToString:@"24A446"] &&
-        ([machine isEqualToString:@"iPhone19,7"] ||
-         [machine isEqualToString:@"iPhone19,2"]);
-    if (!ok) {
-        FacetSetError(@"unsupported target %@/%@", machine, build);
+    const KRWTargetProfile *profile = KRWTargetProfileFind(machine, build);
+    if (!profile) {
+        FacetSetError(@"unsupported target %@/%@ (no dynamic or validated profile)", machine, build);
+        return NO;
     }
-    return ok;
+    return YES;
 }
 
+static BOOL FacetUsesSocketCarrier(void) {
+    const KRWTargetProfile *profile = KRWTargetProfileFind(
+        FacetSysctlString("hw.machine"), FacetSysctlString("kern.osversion"));
+    if (!profile) return NO;
+    return !strcmp(profile->identifier, "ipad16,1-24B156") ||
+        !strcmp(profile->identifier, "iphone12,8-24B156");
+}
+
+static int FacetKMax64(uint64_t address, uint64_t value) {
+    // Socket targets have no ANE max carrier after ANE stops. The values used
+    // by the file layer are complete qword replacements, so exact store is
+    // equivalent there and includes its own readback.
+    return FacetUsesSocketCarrier()
+        ? krw_kwrite64_exact(address, value)
+        : krw_kmax64(address, value);
+}
+
+static uint64_t FacetAllProcAddress(void) {
+    // Resolve from the exact cache downloaded by Terminus. The current target
+    // retains its old fallback; every other target must prove its own dynamic
+    // address and proc-layout fingerprint instead of borrowing 24A446.
+    NSString *machine = FacetSysctlString("hw.machine");
+    NSString *build = FacetSysctlString("kern.osversion");
+    const KRWTargetProfile *profile = KRWTargetProfileFind(machine, build);
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *cacheName = profile ? [NSString stringWithFormat:@"kernelcache.%s.im4p", profile->identifier] : nil;
+    NSString *cachedPath = cacheName ? [caches stringByAppendingPathComponent:[@"Kernelcaches" stringByAppendingPathComponent:cacheName]] : nil;
+    NSString *documentPath = [docs stringByAppendingPathComponent:@"kernelcache"];
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    if (cachedPath) [paths addObject:cachedPath];
+    [paths addObject:documentPath];
+    for (NSString *path in paths) {
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) continue;
+        NSError *error = nil;
+        NSDictionary *result = FacetXPFEvaluateKernelcache(path, &error);
+        uint64_t allproc = [result[@"allproc"] unsignedLongLongValue];
+        uint64_t procSize = [result[@"procStructSize"] unsignedLongLongValue];
+        if (allproc && procSize >= 0x100 && procSize <= 0x2000 && !(procSize & 7)) {
+            gProcTaskOffset = (uint32_t)procSize;
+            FacetLog(@"allproc source=XPF value=0x%llx proc/task offset=0x%llx path=%@",
+                     allproc, procSize, path);
+            return allproc;
+        }
+        FacetLog(@"allproc XPF unavailable: %@ procSize=0x%llx path=%@",
+                 error.localizedDescription ?: result[@"dictionaryError"] ?: @"missing item",
+                 procSize, path);
+    }
+    BOOL fallbackAllowed = [build isEqualToString:@"24A446"] &&
+        ([machine isEqualToString:@"iPhone19,7"] || [machine isEqualToString:@"iPhone19,2"]);
+    if (fallbackAllowed) {
+        FacetLog(@"allproc source=fallback value=0x%llx", kAllProcStatic);
+        return kAllProcStatic;
+    }
+    FacetSetError(@"dynamic allproc/proc layout unavailable for %@/%@", machine, build);
+    return 0;
+}
 static BOOL FacetFindSelfProc(void) {
     KRWInfo info = krw_info();
     uint64_t raw = 0;
-    if (!FacetRead64Raw(kAllProcStatic + info.kernelSlide, &raw)) return NO;
+    uint64_t allproc = FacetAllProcAddress();
+    if (!allproc) return NO;
+    if (!FacetRead64Raw(allproc + info.kernelSlide, &raw)) return NO;
     uint64_t proc = FacetPointerForAccess(raw);
     pid_t selfPID = getpid();
     for (unsigned index = 0; index < 4096 && FacetIsHeapPointer(proc); index++) {
@@ -259,7 +323,7 @@ static BOOL FacetFindSelfProc(void) {
         if (!FacetRead32(proc + kProcPID, &pid)) return NO;
         if ((pid_t)pid == selfPID) {
             gOurProc = proc;
-            gOurTask = proc + kProcTask;
+            gOurTask = proc + gProcTaskOffset;
             return YES;
         }
         if (!FacetRead64Raw(proc + kProcListNext, &raw)) return NO;
@@ -558,7 +622,7 @@ FOUNDATION_EXPORT void FacetKRWFileParkCarrier(void) {
     if (info.kernelSlide == 0) return;
     uint64_t sink = 0;
     for (unsigned i = 0; i < 2; i++) {
-        if (krw_kreadbuf(kAllProcStatic + info.kernelSlide, &sink, sizeof(sink)) != KRWStatusOK) break;
+        if (krw_kreadbuf(FacetAllProcAddress() + info.kernelSlide, &sink, sizeof(sink)) != KRWStatusOK) break;
     }
     FacetLog(@"carrier parked on all_proc");
 }
@@ -567,9 +631,14 @@ FOUNDATION_EXPORT void FacetKRWFileSetLogHandler(FacetKRWFileLogBlock handler) {
     gLogHandler = [handler copy];
 }
 
+static BOOL FacetResolveFileglob(int fd, uint64_t *fileglobOut, uint64_t *headerOut);
+static BOOL FacetResolveVnode(uint64_t fileglob, uint64_t *vnodeOut);
+static BOOL FacetResolveMount(uint64_t vnode, uint64_t *mountOut, uint32_t *flagOffsetOut);
+static BOOL FacetValidateFileLayout(void);
+
 FOUNDATION_EXPORT int FacetKRWFilePrepare(void) {
     @autoreleasepool {
-        if (gPrepared && gBulkOpen) return 0;
+        if (gPrepared) return 0;
         if (!krw_is_ready()) {
             FacetSetError(@"Terminus KRW is not initialized");
             return -1;
@@ -577,12 +646,16 @@ FOUNDATION_EXPORT int FacetKRWFilePrepare(void) {
         if (!FacetCurrentTargetIsSupported()) return -2;
         if (!gBulkOpen) {
             int status = krw_kread_bulk_session_begin();
-            if (status != KRWStatusOK) {
+            if (status == KRWStatusOK) {
+                gBulkOpen = YES;
+            } else if (status == KRWStatusInvalidArgument && FacetUsesSocketCarrier()) {
+                // Stable socket targets have no bulk session.
+                gBulkOpen = NO;
+            } else {
                 FacetSetError(@"bulk-read session begin failed (%d): %@",
                               status, krw_last_error());
                 return -3;
             }
-            gBulkOpen = YES;
         }
         if (!FacetFindSelfProc() || !FacetIsHeapPointer(gOurTask)) {
             FacetSetError(@"current proc/task pointer is outside the kernel heap");
@@ -590,6 +663,10 @@ FOUNDATION_EXPORT int FacetKRWFilePrepare(void) {
             return -4;
         }
         FacetValidateTaskChain();
+        if (!FacetValidateFileLayout()) {
+            FacetKRWFileEnd();
+            return -5;
+        }
         gTaskMapAddress = 0;
         gPrepared = YES;
         FacetLog(@"prepared pid=%d proc=0x%llx task=0x%llx",
@@ -680,7 +757,7 @@ FOUNDATION_EXPORT int FacetKRWFileMakeDescriptorWritable(int fd) {
             uint64_t bumped = header | 1ULL;
             FacetLog(@"fg: v_writecount 0x%llx -> 0x%llx (max carrier)", (unsigned long long)header,
                      (unsigned long long)bumped);
-            int status = krw_kmax64(vnode + kVnodeVWritecount, bumped);
+            int status = FacetKMax64(vnode + kVnodeVWritecount, bumped);
             FacetLog(@"fg: writecount max write returned %d", status);
             if (status != KRWStatusOK) {
                 FacetSetError(@"v_writecount bump failed (%d): %@", status, krw_last_error());
@@ -689,7 +766,7 @@ FOUNDATION_EXPORT int FacetKRWFileMakeDescriptorWritable(int fd) {
             usleep(kKRWWriteSettleMicros);
         }
         FacetLog(@"fg: setting FWRITE with max carrier");
-        int status = krw_kmax64(fileglob + 0x10, 0x0000000100000003ULL);
+        int status = FacetKMax64(fileglob + 0x10, 0x0000000100000003ULL);
         FacetLog(@"fg: max carrier returned %d", status);
         if (status != KRWStatusOK) {
             FacetSetError(@"fileglob FWRITE set failed (%d): %@", status, krw_last_error());
@@ -758,6 +835,41 @@ static BOOL FacetResolveMount(uint64_t vnode, uint64_t *mountOut, uint32_t *flag
     return NO;
 }
 
+// Read-only file-layout proof. No mount flag or writecount is changed here.
+// This is the gate that prevents a supported ANE profile from writing through
+// an unverified proc/fileglob/vnode layout on a new device.
+static BOOL FacetValidateFileLayout(void) {
+    const char *path = "/System/Library/Fonts/Core/SFUI.ttf";
+    int descriptors[6] = {-1, -1, -1, -1, -1, -1};
+    for (unsigned index = 0; index < 6; index++) {
+        descriptors[index] = open(path, O_RDONLY);
+        if (descriptors[index] < 0) {
+            FacetSetError(@"file layout probe could not open SFUI: errno=%d", errno);
+            break;
+        }
+    }
+    uint64_t fileglob = 0, header = 0, vnode = 0, mount = 0, writecount = 0;
+    uint32_t flagOffset = 0;
+    BOOL ok = descriptors[5] >= 0 &&
+        FacetResolveFileglob(descriptors[0], &fileglob, &header) &&
+        FacetResolveVnode(fileglob, &vnode) &&
+        FacetResolveMount(vnode, &mount, &flagOffset) &&
+        FacetRead64Raw(vnode + kVnodeVWritecount, &writecount) &&
+        (uint32_t)writecount <= 64;
+    for (unsigned index = 0; index < 6; index++) {
+        if (descriptors[index] >= 0) close(descriptors[index]);
+    }
+    // Closed fileprocs/fileglobs must not remain the carrier's last target.
+    FacetKRWFileParkCarrier();
+    if (ok) {
+        FacetLog(@"file layout validated: fileglob=0x%llx vnode=0x%llx mount=0x%llx mnt_flag=0x%x",
+                 fileglob, vnode, mount, flagOffset);
+    } else if (!FacetKRWFileLastError().length) {
+        FacetSetError(@"fileglob/vnode/mount layout validation failed");
+    }
+    return ok;
+}
+
 // Steps, each logged durably: clear MNT_RDONLY, bump v_writecount, add FWRITE.
 // Afterwards mmap(PROT_WRITE|MAP_SHARED) on `fd` writes through the page cache.
 FOUNDATION_EXPORT int FacetKRWFileUnlockSystemDescriptor(int fd) {
@@ -809,7 +921,7 @@ FOUNDATION_EXPORT int FacetKRWFileUnlockSystemDescriptor(int fd) {
         } else {
             FacetLog(@"sys: v_writecount 0x%llx -> 0x%llx (max carrier)", (unsigned long long)word,
                      (unsigned long long)bumped);
-            status = krw_kmax64(vnode + kVnodeVWritecount, bumped);
+            status = FacetKMax64(vnode + kVnodeVWritecount, bumped);
             FacetLog(@"sys: writecount max write returned %d", status);
             if (status != KRWStatusOK) {
                 FacetSetError(@"v_writecount bump failed (%d): %@", status, krw_last_error());
@@ -819,7 +931,7 @@ FOUNDATION_EXPORT int FacetKRWFileUnlockSystemDescriptor(int fd) {
         }
 
         // 3. FWRITE on the descriptor
-        status = krw_kmax64(fileglob + 0x10, 0x0000000100000003ULL);
+        status = FacetKMax64(fileglob + 0x10, 0x0000000100000003ULL);
         FacetLog(@"sys: FWRITE max carrier returned %d", status);
         if (status != KRWStatusOK) {
             FacetSetError(@"FWRITE set failed (%d): %@", status, krw_last_error());
@@ -916,4 +1028,39 @@ FOUNDATION_EXPORT uint64_t FacetKRWFileOurProc(void) { return gOurProc; }
 FOUNDATION_EXPORT uint64_t FacetKRWFileOurTask(void) { return gOurTask; }
 FOUNDATION_EXPORT NSString *FacetKRWFileLastError(void) {
     return gLastError ?: @"";
+}
+
+// Attempt a normal SpringBoard restart through the same private
+// SBSRelaunchAction / FBSSystemService path used by jailbreak-era respring
+// helpers. Unlike NeoSpring, this does not induce memory pressure, so dirty
+// page-cache overwrites of sealed files are not evicted. Returns 0 when the
+// action was handed to FBSSystemService; callers should fall back to NeoSpring
+// on any non-zero value.
+FOUNDATION_EXPORT int FacetTryPrivateRespring(long long options) {
+    dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+    dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_LAZY);
+    Class actionClass = NSClassFromString(@"SBSRelaunchAction");
+    Class serviceClass = NSClassFromString(@"FBSSystemService");
+    if (!actionClass || !serviceClass) return -1;
+    SEL actionSel = NSSelectorFromString(@"actionWithReason:options:targetURL:");
+    if (![actionClass respondsToSelector:actionSel]) return -2;
+    typedef id (*ActionFn)(id, SEL, id, long long, id);
+    id action = ((ActionFn)objc_msgSend)((id)actionClass, actionSel, @"Facet respring", options, nil);
+    if (!action) return -3;
+    SEL sharedSel = NSSelectorFromString(@"sharedService");
+    if (![serviceClass respondsToSelector:sharedSel]) return -4;
+    id service = ((id (*)(id, SEL))objc_msgSend)((id)serviceClass, sharedSel);
+    if (!service) return -5;
+    SEL send3 = NSSelectorFromString(@"sendActions:withResult:withError:");
+    SEL send2 = NSSelectorFromString(@"sendActions:withResult:");
+    if ([service respondsToSelector:send3]) {
+        typedef void (*SendFn)(id, SEL, NSSet *, id, id);
+        ((SendFn)objc_msgSend)(service, send3, [NSSet setWithObject:action], nil, nil);
+    } else if ([service respondsToSelector:send2]) {
+        typedef void (*SendFn)(id, SEL, NSSet *, id);
+        ((SendFn)objc_msgSend)(service, send2, [NSSet setWithObject:action], nil);
+    } else {
+        return -6;
+    }
+    return 0;
 }

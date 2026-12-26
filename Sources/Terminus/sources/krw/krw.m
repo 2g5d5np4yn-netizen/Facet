@@ -1050,6 +1050,9 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         NSString *path = [NSBundle.mainBundle pathForResource:name ofType:nil];
         if (path.length) return path;
     }
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *documentCache = [documents stringByAppendingPathComponent:@"kernelcache"];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:documentCache]) return documentCache;
     return nil;
 }
 
@@ -3480,6 +3483,8 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     // deliberately stays inside the natural one-second cache window instead,
     // so it never writes the live control record.
     uint64_t preflightStart = mach_absolute_time();
+    [self emit:@"KBULK END ack-pointer restore done"];
+    [self flushTranscriptDurably];
     kern_return_t hostReturn = KERN_FAILURE;
     mach_msg_type_number_t hostCount = 0;
     NSData *primeSnapshot = HostVMInfo64Copy(kHostVMInfo64PrimeCalls,
@@ -5809,6 +5814,9 @@ static void KSLideLogToContext(void *opaque, const char *message) {
 
 - (BOOL)endBulkReadSessionWithError:(NSError **)error {
     if (!_bulkReadSessionActive) return YES;
+    [self setSuppressLogging:NO];
+    [self emit:@"KBULK END begin"];
+    [self flushTranscriptDurably];
 
     if (!_bulkReadAckReady) {
         // A begin that failed before the acknowledgement cache was ready
@@ -5847,6 +5855,8 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         return YES;
     }
 
+    [self emit:@"KBULK END ordered-restore begin"];
+    [self flushTranscriptDurably];
     BOOL result = [self performBulkReadSessionTeardownWithError:error];
     if (!result) {
         // Even when an ordered restore step failed, stop routing reads
@@ -5865,6 +5875,8 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     if (!_bulkReadSessionActive) return YES;
 
     NSError *restoreError = nil;
+    [self emit:@"KBULK END data-pointer restore begin"];
+    [self flushTranscriptDurably];
     BOOL restored = [self setBulkReadDataPointer:_bulkReadOriginalData
                                       forceExact:_bulkReadPointerUncertain
                                            phase:@"restore"
@@ -5876,6 +5888,8 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                          code:86 error:error];
     }
 
+    [self emit:@"KBULK END data-pointer restore done"];
+    [self flushTranscriptDurably];
     BOOL ackRestored = YES;
     KRWModelLoadResult *ackRestoreZero = nil;
     KRWModelLoadResult *ackRestoreMax = nil;
@@ -5943,6 +5957,14 @@ static void KSLideLogToContext(void *opaque, const char *message) {
             cause.localizedDescription ?: @"unknown"]
                          code:86 error:error];
     }
+    [self emit:@"KBULK END ack-rearm cache refresh begin"];
+    [self flushTranscriptDurably];
+    if (_profile->zeroMapCount == 2) {
+        // H18 zero stores are asynchronous. Let both ack control words become
+        // visible before host_statistics refreshes the cache; otherwise the
+        // teardown can race the still-hot carrier on the sealed scratch page.
+        usleep(1200 * 1000);
+    }
     NSData *ackRearmed = HostStatisticsCacheCopy(
         _profile->bulkReadAckFlavor, _profile->bulkReadAckCount, 1,
         &hostReturn, &hostCount);
@@ -5958,6 +5980,8 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     [self releaseObservedLoadResult:ackLastResult
                               phase:@"ack-rearm-last"];
 
+    [self emit:@"KBULK END ack-rearm cache refresh done"];
+    [self flushTranscriptDurably];
     KRWModelLoadResult *currentResult = nil;
     KRWModelLoadResult *lastResult = nil;
     NSError *currentError = nil;
@@ -5975,6 +5999,11 @@ static void KSLideLogToContext(void *opaque, const char *message) {
             cause.localizedDescription ?: @"unknown"]
                          code:86 error:error];
     }
+    [self emit:@"KBULK END primary-rearm cache refresh begin"];
+    [self flushTranscriptDurably];
+    if (_profile->zeroMapCount == 2) {
+        usleep(1200 * 1000);
+    }
     NSData *rearmed = HostStatisticsCacheCopy(
         _profile->bulkReadFlavor, _profile->bulkReadCount, 1,
         &hostReturn, &hostCount);
@@ -5988,6 +6017,8 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     [self releaseObservedLoadResult:lastResult
                               phase:@"primary-rearm-last"];
 
+    [self emit:@"KBULK END primary-rearm cache refresh done"];
+    [self flushTranscriptDurably];
     NSUInteger windows = _bulkReadWindowCount;
     uint64_t elapsed = ElapsedMilliseconds(_bulkReadSessionStartTicks);
     _bulkReadSessionActive = NO;

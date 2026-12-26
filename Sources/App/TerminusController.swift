@@ -241,6 +241,27 @@ final class TerminusController: ObservableObject {
         }
     }
 
+    /// Queues behind initialization/probe work and always tears down the
+    /// global context. Unlike the manual Shutdown button, background cleanup
+    /// must not be skipped merely because an initialization is still busy.
+    func shutdownForBackground(completion: @escaping () -> Void) {
+        append("Terminus: parking kernel session for background")
+        queue.async { [weak self] in
+            let status = krw_deinit()
+            let error = krw_last_error()
+            DispatchQueue.main.async {
+                guard let self else { completion(); return }
+                self.busy = false
+                self.info = nil
+                self.phase = self.isSupported ? .idle : .unsupported
+                self.lastError = status == Self.krwOK ? "" : error
+                self.setIdleTimerDisabled(false)
+                self.append("Terminus: background park completed status=\(status)")
+                completion()
+            }
+        }
+    }
+
     private func append(_ line: String) {
         lines.append(line)
         let stamped = "[\(Self.logTime.string(from: Date()))] \(line)\n"

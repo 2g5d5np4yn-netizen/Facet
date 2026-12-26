@@ -26,6 +26,9 @@ final class KRWFileSelfTest {
     private var fontDiagMode = false
     private var fontApplyMode = false
     private var fontDaemonMode = false
+    private var materialStateMode = false
+    private var materialApplyMode = false
+    private var materialResumeMode = false
     private var sysMode = false
     private var managerWriteStarted = false
     private let queue = DispatchQueue(label: "com.huami.facet.krwfile.selftest")
@@ -36,6 +39,10 @@ final class KRWFileSelfTest {
 
     func startIfRequested() {
         let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--xpf-selftest") {
+            startXPFTest()
+            return
+        }
         if arguments.contains("--direct-metrics") {
             var lines: [String] = []
             let uf = UIFont.systemFont(ofSize: 17)
@@ -77,6 +84,17 @@ final class KRWFileSelfTest {
             try? msg.write(to: docs.appendingPathComponent("direct-metrics.log"), atomically: true, encoding: .utf8)
             return
         }
+        if arguments.contains("--private-respring-selftest") {
+            var options: Int64 = 1
+            if let arg = arguments.first(where: { $0.hasPrefix("--options=") }) {
+                options = Int64(arg.dropFirst("--options=".count)) ?? 1
+            }
+            let rc = FacetTryPrivateRespring(options)
+            let message = "private-respring rc=\(rc) options=\(options)\n"
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            try? message.write(to: docs.appendingPathComponent("private-respring.log"), atomically: true, encoding: .utf8)
+            return
+        }
         if arguments.contains("--direct-kill") {
             let raw = ProcessInfo.processInfo.environment["FACET_KILL_PIDS"] ?? ""
             let pids = raw.split(separator: ",").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
@@ -102,15 +120,21 @@ final class KRWFileSelfTest {
         let fontDiag = arguments.contains("--krw-fontdiag-selftest")
         let fontApply = arguments.contains("--krw-fontapply-selftest")
         let fontDaemon = arguments.contains("--krw-fontdaemon-selftest")
+        let materialState = arguments.contains("--krw-materialstate-selftest")
+        let materialApply = arguments.contains("--krw-materialapply-selftest")
+        let materialResume = arguments.contains("--krw-materialresume-selftest")
         let sys = arguments.contains("--krw-sys-selftest")
         let sandboxMode = arguments.contains("--krw-sandbox-selftest") || fg || sys
-        guard fileMode || sandboxMode || manager || readCar || grow || ota || fontProbe || fontDiag || fontApply || fontDaemon else {
+        guard fileMode || sandboxMode || manager || readCar || grow || ota || fontProbe || fontDiag || fontApply || fontDaemon || materialState || materialApply || materialResume else {
             return
         }
         self.fontProbeMode = fontProbe
         self.fontDiagMode = fontDiag
         self.fontApplyMode = fontApply
         self.fontDaemonMode = fontDaemon
+        self.materialStateMode = materialState
+        self.materialApplyMode = materialApply
+        self.materialResumeMode = materialResume
         self.growMode = grow
         self.otaMode = ota
         self.readCarMode = readCar
@@ -157,6 +181,18 @@ final class KRWFileSelfTest {
         }
         if fontDaemonMode {
             startActivationProbe { probe in probe.fontDaemonKill() }
+            return
+        }
+        if materialStateMode {
+            startActivationProbe { probe in probe.materialStateProbe() }
+            return
+        }
+        if materialApplyMode {
+            startActivationProbe { probe in probe.materialApplyProbe() }
+            return
+        }
+        if materialResumeMode {
+            startActivationProbe { probe in probe.materialResumeProbe() }
             return
         }
         append("Terminus init requested")
@@ -447,6 +483,106 @@ final class KRWFileSelfTest {
         self.finish("fontprobe done", controller: TerminusController.shared)
     }
 
+    private func materialResumeProbe() {
+        DispatchQueue.main.async {
+            let tool = DesktopMaterialTool()
+            tool.loadPresetStates {
+                let active = MaterialPresetState.activePresetIDs().sorted()
+                let summary = "resume completed; activePresetIDs=\(active.joined(separator: ","))"
+                self.append(summary)
+                self.finish(summary, controller: TerminusController.shared)
+            }
+        }
+    }
+
+    private func materialApplyProbe() {
+        let args = ProcessInfo.processInfo.arguments
+        var presetID = "clear_switcher_bg"
+        if let arg = args.first(where: { $0.hasPrefix("--preset=") }) {
+            presetID = String(arg.dropFirst("--preset=".count))
+        }
+        let wantsRespring = args.contains("--material-respring")
+        let wantsPrivateRespring = args.contains("--material-private-respring")
+        let allPresets = UIMaterialPresetCatalog.sections.flatMap(\.presets)
+        guard let preset = allPresets.first(where: { $0.id == presetID }) else {
+            finish("preset \(presetID) not found", controller: TerminusController.shared)
+            return
+        }
+        let registry = ToolBackendRegistry.shared
+        var lines: [String] = ["probe start preset=\(preset.id) respring=\(wantsRespring) privateRespring=\(wantsPrivateRespring)"]
+        for path in preset.paths {
+            guard let current = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+                lines.append("\(path): before read failed"); continue
+            }
+            let beforeDisabled = MaterialPresetState.isDisabled(data: current, path: path, surface: preset.surface)
+            lines.append("\(path): before size=\(current.count) disabled=\(beforeDisabled)")
+            if !MaterialBackupStore.hasBackup(for: path), !beforeDisabled {
+                MaterialBackupStore.saveOriginalIfNeeded(path: path, data: current)
+            }
+            var replacement: Data?
+            if let surface = preset.surface, path.hasSuffix(".materialrecipe") {
+                replacement = try? MaterialRecipeBuilder.buildRecipe(
+                    for: surface, color: .clear, blurRadius: 0, matchingSize: current.count)
+            }
+            let data = replacement ?? Data(count: current.count)
+            let result = registry.stageOrWrite(data: data, targetPath: path, label: "material-probe-\(preset.id)")
+            usleep(200_000)
+            let after = (try? Data(contentsOf: URL(fileURLWithPath: path))) ?? Data()
+            let afterDisabled = MaterialPresetState.isDisabled(data: after, path: path, surface: preset.surface)
+            lines.append("\(path): write ok=\(result.ok) msg=\(result.message) afterSize=\(after.count) afterDisabled=\(afterDisabled)")
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let childFile = docs.appendingPathComponent("material-child-read.bin")
+            try? FileManager.default.removeItem(at: childFile)
+            let cmd = "cat '\(path)' > '\(childFile.path)'"
+            let childRC = SystemOTATool.runCommand("/bin/sh", ["-c", cmd])
+            let childData = (try? Data(contentsOf: childFile)) ?? Data()
+            let childDisabled = MaterialPresetState.isDisabled(data: childData, path: path, surface: preset.surface)
+            lines.append("\(path): childRead rc=\(childRC) size=\(childData.count) disabled=\(childDisabled)")
+        }
+        lines.append("activePresetIDs=\(MaterialPresetState.activePresetIDs().sorted().joined(separator: ","))")
+        MaterialOperationLog.append("hidden material apply \(preset.id)")
+        finish(lines.joined(separator: "\n"), controller: TerminusController.shared)
+        if wantsPrivateRespring {
+            let rc = FacetTryPrivateRespring(1)
+            MaterialOperationLog.append("hidden material probe private respring rc=\(rc)")
+            if rc != 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    MaterialOperationLog.append("private respring failed, falling back to NeoSpring")
+                    RespringBridge.request()
+                }
+            }
+        } else if wantsRespring {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                MaterialOperationLog.append("hidden material probe requesting respring")
+                RespringBridge.request()
+            }
+        }
+    }
+
+    private func materialStateProbe() {
+        var lines: [String] = []
+        let active = MaterialPresetState.activePresetIDs().sorted()
+        lines.append("activePresetIDs=\(active.joined(separator: ","))")
+        lines.append("storedMode=\(UserDefaults.standard.string(forKey: "Facet.DesktopMaterial.mode.v2") ?? "(unset)")")
+        for section in UIMaterialPresetCatalog.sections {
+            for preset in section.presets {
+                for path in preset.paths {
+                    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+                        lines.append("\(preset.id) MISSING \(path)")
+                        continue
+                    }
+                    let zero = data.allSatisfy { $0 == 0 }
+                    let transparent = path.hasSuffix(".materialrecipe") && MaterialRecipeBuilder.isTransparentRecipe(data)
+                    let disabled = MaterialPresetState.isDisabled(data: data, path: path, surface: preset.surface)
+                    lines.append("\(preset.id) size=\(data.count) zero=\(zero) transparent=\(transparent) disabled=\(disabled) path=\(path)")
+                }
+            }
+        }
+        let summary = lines.joined(separator: "\n")
+        append(summary)
+        finish(summary, controller: TerminusController.shared)
+    }
+
     private func fontDaemonKill() {
         let raw = ProcessInfo.processInfo.environment["FACET_KILL_PIDS"] ?? ""
         let pids = raw.split(separator: ",").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
@@ -626,6 +762,49 @@ final class KRWFileSelfTest {
             if r > 0 { out.append((pid, String(cString: buf), 0)) }
         }
         return out
+    }
+
+    private func startXPFTest() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let kernelcache = docs.appendingPathComponent("kernelcache")
+            var lines: [String] = ["xpf-selftest kernelcache=\(kernelcache.path)"]
+            var error: NSError?
+            guard let result = FacetXPFEvaluateKernelcache(kernelcache.path, &error) else {
+                lines.append("error=\(error?.localizedDescription ?? "unknown")")
+                let text = lines.joined(separator: "\n")
+                try? text.write(to: docs.appendingPathComponent("xpf-selftest.log"), atomically: true, encoding: .utf8)
+                NSLog("%@", text)
+                return
+            }
+            func hex(_ key: String) -> String {
+                guard let number = result[key] as? NSNumber else { return "(missing)" }
+                return String(format: "0x%016llx", number.uint64Value)
+            }
+            for key in ["kernelVersion", "darwinVersion", "xnuBuild", "osVersion"] {
+                lines.append("\(key)=\(result[key] ?? "")")
+            }
+            for key in ["kernelBase", "kernelEntry", "allproc", "kernproc", "rootvnode", "procStructSize", "pointerMask", "t1szBoot"] {
+                lines.append("\(key)=\(hex(key))")
+            }
+            if let base = (result["kernelBase"] as? NSNumber)?.uint64Value,
+               let allproc = (result["allproc"] as? NSNumber)?.uint64Value, allproc != 0 {
+                let offset = allproc &- base
+                let expected: UInt64 = 0xfffffe000b7c8840
+                lines.append(String(format: "allprocAbsolute=0x%016llx expected24A446=0x%016llx match=%@",
+                                    allproc, expected, allproc == expected ? "YES" : "NO"))
+                lines.append(String(format: "allprocOffsetFromXPFBase=0x%llx expectedOuterTEXT=0x47c4840 match=%@",
+                                    offset, offset == 0x47c4840 ? "YES" : "NO"))
+            }
+            lines.append("dictionaryError=\(result["dictionaryError"] ?? "")")
+            lines.append("xpfError=\(result["xpfError"] ?? "")")
+            if let dictionary = result["offsetDictionary"] as? NSDictionary {
+                lines.append("offsetDictionary=\(dictionary)")
+            }
+            let text = lines.joined(separator: "\n")
+            try? text.write(to: docs.appendingPathComponent("xpf-selftest.log"), atomically: true, encoding: .utf8)
+            NSLog("%@", text)
+        }
     }
 
     private func fntMagic(_ data: Data) -> String {

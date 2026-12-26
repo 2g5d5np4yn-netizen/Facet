@@ -2,7 +2,7 @@
 //
 //  SystemFontTool.swift
 //  System font & Emoji manager: local import, CoreText live preview, and remote
-//  font repository catalog with pluggable staging/write backend.
+//  font repository catalog with serialized KRW file writes.
 //
 
 import CoreText
@@ -26,6 +26,21 @@ enum SystemFontTarget: String, CaseIterable, Identifiable {
         case .mono: return L("Mono")
         case .italic: return L("Italic")
         case .emoji: return L("Emoji")
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .regular:
+            return L("Main system font. Fonts with Chinese glyphs also update Chinese text; Latin-only fonts update English only.")
+        case .chinese:
+            return L("Updates Chinese UI text only while keeping your English font unchanged.")
+        case .mono:
+            return L("Updates the system monospace font.")
+        case .italic:
+            return L("Updates the system italic font.")
+        case .emoji:
+            return L("Updates the system Emoji font.")
         }
     }
 
@@ -82,7 +97,7 @@ enum SystemFontTarget: String, CaseIterable, Identifiable {
     /// single-face system files, while PingFangUI.ttc is a collection with
     /// hidden .PingFangSC-<weight> faces.
     func portOptions(for source: Data) -> SystemFontPorter.PortOptions {
-        let count = SystemFontPorter.faceCount(source)
+        _ = source
         switch self {
         case .regular:
             // The real SFUI.ttf is one variable face (nameID 25 .SystemSFUI),
@@ -112,10 +127,80 @@ enum SystemFontTarget: String, CaseIterable, Identifiable {
     }
 }
 
+/// Keeps a pristine copy of the original SFUI variable font, which is the
+/// skeleton needed by the Lara-style patch (names, fvar instances and axes).
+enum SystemFontTemplateStore {
+    private static var docsURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    private static var sfuiBackupURL: URL {
+        docsURL.appendingPathComponent("SFUI-original.ttf")
+    }
+    private static var pingFangBackupURL: URL {
+        docsURL.appendingPathComponent("PingFangUI-original.ttc")
+    }
+
+    private static func looksLikeOriginalSFUI(_ data: Data) -> Bool {
+        data.count > 7_000_000
+            && SystemFontPorter.hasTable(data, "fvar")
+            && SystemFontPorter.hasTable(data, "gvar")
+    }
+
+    /// The original PingFang collection is a variable TTC (32 faces on the
+    /// builds checked so far). Facet's replacement is a static 232-face TTC.
+    /// Size alone is insufficient because the sealed target keeps its original
+    /// byte length after page-cache overwrites, so check the face count too.
+    private static func looksLikeOriginalPingFang(_ data: Data) -> Bool {
+        guard data.count > 50_000_000 else { return false }
+        let faces = SystemFontPorter.faceCount(data)
+        return faces > 1 && faces <= 64
+    }
+
+    static func originalSFUIBackup() -> Data? {
+        guard let data = try? Data(contentsOf: sfuiBackupURL), looksLikeOriginalSFUI(data) else { return nil }
+        return data
+    }
+
+    static func originalPingFangBackup() -> Data? {
+        guard let data = try? Data(contentsOf: pingFangBackupURL), looksLikeOriginalPingFang(data) else { return nil }
+        return data
+    }
+
+    /// Uses a previously captured pristine SFUI. If none exists and the
+    /// current system file is still original, captures it now.
+    static func originalSFUI() -> Data? {
+        if let data = originalSFUIBackup() { return data }
+        let systemURL = URL(fileURLWithPath: SystemFontTarget.regular.systemPath)
+        guard let data = try? Data(contentsOf: systemURL), looksLikeOriginalSFUI(data) else {
+            return nil
+        }
+        try? data.write(to: sfuiBackupURL, options: .atomic)
+        return data
+    }
+
+    /// Captures the stock PingFangUI.ttc before it is first replaced.
+    static func originalPingFangUI() -> Data? {
+        if let data = originalPingFangBackup() { return data }
+        let systemURL = URL(fileURLWithPath: SystemFontTarget.chinese.systemPath)
+        guard let data = try? Data(contentsOf: systemURL), looksLikeOriginalPingFang(data) else {
+            return nil
+        }
+        try? data.write(to: pingFangBackupURL, options: .atomic)
+        return data
+    }
+}
+
 struct ImportedLocalFont: Identifiable, Codable, Equatable {
     var id: String { path }
     let name: String
     let path: String
+}
+
+struct LocalFontInspection {
+    let fileSize: Int64
+    let hasCJK: Bool?
+    let latinMissing: [String]
+    let cgFont: CGFont?
 }
 
 struct FontRepoFeed: Decodable, Identifiable {
@@ -171,7 +256,11 @@ final class SystemFontCatalogStore: ObservableObject {
     @Published var localFonts: [ImportedLocalFont] = []
     @Published var repos: [FontRepoState] = []
     @Published var downloadingURLs: Set<String> = []
+    @Published private(set) var inspections: [String: LocalFontInspection] = [:]
+    @Published private(set) var repoPreviewFonts: [String: CGFont] = [:]
 
+    private var inspectingPaths: Set<String> = []
+    private var loadingRepoPreviews: Set<String> = []
     private var repoURLs: [String] = []
 
     init() {
@@ -200,7 +289,10 @@ final class SystemFontCatalogStore: ObservableObject {
         let item = ImportedLocalFont(name: name, path: destination.path)
         localFonts.removeAll { $0.path == item.path }
         localFonts.insert(item, at: 0)
+        inspections.removeValue(forKey: item.path)
+        inspectingPaths.remove(item.path)
         Self.saveLocalFonts(localFonts)
+        inspectFontIfNeeded(at: item.path)
     }
 
     /// Kept for call sites from older builds; imported files are now kept in
@@ -210,7 +302,83 @@ final class SystemFontCatalogStore: ObservableObject {
     func removeLocalFont(_ font: ImportedLocalFont) {
         try? FileManager.default.removeItem(atPath: font.path)
         localFonts.removeAll { $0.id == font.id }
+        inspections.removeValue(forKey: font.path)
+        inspectingPaths.remove(font.path)
         Self.saveLocalFonts(localFonts)
+    }
+
+    func inspectLocalFontsIfNeeded() {
+        for font in localFonts {
+            inspectFontIfNeeded(at: font.path)
+        }
+    }
+
+    func inspectFontIfNeeded(at path: String) {
+        guard inspections[path] == nil, !inspectingPaths.contains(path) else { return }
+        inspectingPaths.insert(path)
+        Task.detached(priority: .userInitiated) {
+            let inspection = Self.computeInspection(at: path)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.inspectingPaths.remove(path)
+                if let inspection {
+                    self.inspections[path] = inspection
+                }
+            }
+        }
+    }
+
+    func ensureRepoPreviewLoaded(at path: String) {
+        guard repoPreviewFonts[path] == nil, !loadingRepoPreviews.contains(path) else { return }
+        loadingRepoPreviews.insert(path)
+        Task.detached(priority: .utility) {
+            let cgFont = Self.loadCGFont(at: path)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.loadingRepoPreviews.remove(path)
+                if let cgFont {
+                    self.repoPreviewFonts[path] = cgFont
+                }
+            }
+        }
+    }
+
+    func previewFont(forPath path: String, size: CGFloat = 17) -> Font {
+        if let cgFont = inspections[path]?.cgFont ?? repoPreviewFonts[path] {
+            let ctFont = CTFontCreateWithGraphicsFont(cgFont, size, nil, nil)
+            return Font(ctFont as UIFont)
+        }
+        return .system(size: size)
+    }
+
+    func fileSize(at path: String) -> Int64 {
+        if let cached = inspections[path] { return cached.fileSize }
+        return (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0
+    }
+
+    nonisolated private static func loadCGFont(at path: String) -> CGFont? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) as CFData,
+              let provider = CGDataProvider(data: data) else { return nil }
+        return CGFont(provider)
+    }
+
+    nonisolated private static func computeInspection(at path: String) -> LocalFontInspection? {
+        let url = URL(fileURLWithPath: path)
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0
+        guard let raw = try? Data(contentsOf: url) else {
+            return LocalFontInspection(fileSize: size, hasCJK: nil, latinMissing: [], cgFont: nil)
+        }
+        let cov = SystemFontPorter.coverage(raw)
+        let cgFont: CGFont? = {
+            guard let provider = CGDataProvider(data: raw as CFData) else { return nil }
+            return CGFont(provider)
+        }()
+        return LocalFontInspection(
+            fileSize: Int64(raw.count),
+            hasCJK: cov.map { $0.cjkSampleMissing == 0 },
+            latinMissing: cov?.latinComplete == false ? (cov?.latinMissing ?? []) : [],
+            cgFont: cgFont
+        )
     }
 
     func refreshRepos() async {
@@ -276,6 +444,7 @@ final class SystemFontCatalogStore: ObservableObject {
             throw URLError(.badURL)
         }
         if FileManager.default.fileExists(atPath: destURL.path) {
+            if !isEmoji { ensureRepoPreviewLoaded(at: destURL.path) }
             return destURL
         }
         downloadingURLs.insert(entry.url)
@@ -288,18 +457,8 @@ final class SystemFontCatalogStore: ObservableObject {
             try fm.removeItem(at: destURL)
         }
         try fm.moveItem(at: tempURL, to: destURL)
+        if !isEmoji { ensureRepoPreviewLoaded(at: destURL.path) }
         return destURL
-    }
-
-    static func previewFont(at path: String, size: CGFloat = 17) -> Font {
-        let url = URL(fileURLWithPath: path)
-        if let data = try? Data(contentsOf: url) as CFData,
-           let provider = CGDataProvider(data: data),
-           let cgFont = CGFont(provider) {
-            let ctFont = CTFontCreateWithGraphicsFont(cgFont, size, nil, nil)
-            return Font(ctFont as UIFont)
-        }
-        return .system(size: size)
     }
 
     private static func sanitize(_ name: String) -> String {
@@ -348,15 +507,45 @@ struct SystemFontTool: View {
     @State private var target: SystemFontTarget = .regular
     @State private var showingImporter = false
     @State private var showingRepoSheet = false
-    @State private var statusBanner: String?
-    @State private var stagedURL: URL?
+    @State private var feedback: ToolOperationFeedback?
     @State private var isApplying = false
-    @State private var targetSize: Int64 = 0
-    @State private var forcedTargetOverride: SystemFontTarget?
+    @State private var applyingItemID: String?
+    @State private var progressTitle = ""
+    @State private var progressSubtitle: String?
+    @State private var targetSizes: [SystemFontTarget: Int64] = [:]
+    @State private var showingTargetDetails = false
+    @State private var showingRestoreFontsConfirm = false
+    @State private var needsSpringBoardRefresh = false
+    @State private var refreshSummaryTitle = ""
 
-    private func refreshTargetSize() {
-        var st = stat()
-        targetSize = stat(target.systemPath, &st) == 0 ? Int64(st.st_size) : 0
+    private var currentTargetSize: Int64 {
+        targetSizes[target] ?? 0
+    }
+
+    private var isBusy: Bool {
+        isApplying || krwAccess.busy
+    }
+
+    private var bottomBarMode: ToolActionBottomBar.Mode {
+        guard krwAccess.isActive else { return .hidden }
+        if isBusy {
+            return .busy(
+                title: progressTitle.isEmpty ? L("Applying…") : progressTitle,
+                subtitle: progressSubtitle
+            )
+        }
+        if needsSpringBoardRefresh {
+            return .refreshReady(
+                title: refreshSummaryTitle.isEmpty ? L("Font updated") : refreshSummaryTitle,
+                subtitle: L("Refresh SpringBoard to apply the font across the system."),
+                actionTitle: L("Refresh"),
+                onRefresh: {
+                    needsSpringBoardRefresh = false
+                    model.respring()
+                }
+            )
+        }
+        return .hidden
     }
 
     private static let fontTypes: [UTType] = {
@@ -367,114 +556,138 @@ struct SystemFontTool: View {
     }()
 
     var body: some View {
-        List {
-            if !krwAccess.isActive {
+        KRWAccessGate {
+            List {
                 Section {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text(L("Waiting for system file access; the real colors load automatically once active."))
+                    Picker(L("Target"), selection: $target) {
+                        ForEach(SystemFontTarget.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Text(target.summary)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    if currentTargetSize > 0 {
+                        LabeledContent(
+                            L("Maximum size"),
+                            value: ByteCountFormatter.string(fromByteCount: currentTargetSize, countStyle: .file)
+                        )
+                    }
+
+                    DisclosureGroup(L("Details"), isExpanded: $showingTargetDetails) {
+                        Text(target.systemPath)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                } header: {
+                    Text(L("Target Font"))
+                } footer: {
+                    Text(L("Replacement fonts cannot exceed the original file size. Changes revert after reboot."))
+                }
+
+                if let feedback {
+                    Section {
+                        ToolFeedbackRow(feedback: feedback)
+                    }
+                }
+
+                Section {
+                    Button {
+                        showingImporter = true
+                    } label: {
+                        Label(L("Import Local Font (.ttf / .ttc / .otf)"), systemImage: "plus.circle.fill")
+                    }
+                    .disabled(isBusy)
+
+                    if catalog.localFonts.isEmpty {
+                        Text(L("Import a font file to preview and apply it."))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                    }
-                    Button(L("Retry activation")) { KRWAccessManager.shared.activate() }
-                        .font(.footnote)
-                }
-            }
-
-            Section {
-                Picker(L("Target"), selection: $target) {
-                    ForEach(SystemFontTarget.allCases) { item in
-                        Text(item.title).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Text(target.systemPath)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                LabeledContent(L("Current size"), value: ByteCountFormatter.string(fromByteCount: targetSize, countStyle: .file))
-            } header: {
-                Text(L("① Choose the system font to replace"))
-            } footer: {
-                Text(L("The replacement must not be larger than the original: the sealed system volume is rewritten in place and cannot grow."))
-            }
-
-            Section {
-                Button {
-                    showingImporter = true
-                } label: {
-                    Label(L("Import Local Font (.ttf / .ttc / .otf)"), systemImage: "plus.circle")
-                }
-
-                ForEach(catalog.localFonts) { font in
-                    localFontRow(font)
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            catalog.removeLocalFont(font)
-                        } label: {
-                            Label(L("Delete"), systemImage: "trash")
-                        }
-                    }
-                }
-            } header: {
-                Text(L("② Import a font, ③ tap Replace"))
-            } footer: {
-                Text(L("Imported fonts are stored in the app's Documents folder. Tap Replace to write the selected one over the target system font; the change is live immediately and reverts on reboot."))
-            }
-
-            ForEach(catalog.repos) { repo in
-                Section {
-                    if repo.isLoading {
-                        HStack {
-                            Text(L("Loading font source…"))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            ProgressView()
-                        }
-                    } else if let error = repo.error {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(L("Failed to load font source"))
-                                .font(.subheadline)
-                            Text(error)
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                        }
-                    } else if let feed = repo.feed {
-                        let items = target == .emoji ? feed.emojis : feed.fonts
-                        if items.isEmpty {
-                            Text(L("No matching entries in this source"))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(items) { entry in
-                                repoRow(entry: entry, repoName: feed.name, isEmoji: target == .emoji)
-                            }
+                    } else {
+                        ForEach(catalog.localFonts) { font in
+                            localFontRow(font)
+                                .swipeActions {
+                                    Button(role: .destructive) {
+                                        catalog.removeLocalFont(font)
+                                    } label: {
+                                        Label(L("Delete"), systemImage: "trash")
+                                    }
+                                    .disabled(isBusy)
+                                }
                         }
                     }
                 } header: {
-                    Text(repo.feed?.name ?? repo.url)
-                        .textCase(nil)
+                    Text(L("Local Fonts"))
+                } footer: {
+                    Text(L("Select a target above, then tap Apply on any font. Swipe left to delete an imported font."))
                 }
-            }
 
-            if isApplying || krwAccess.busy {
-                HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
-            }
-            if let statusBanner {
-                Section(L("Status")) {
-                    Text(statusBanner)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                ForEach(catalog.repos) { repo in
+                    Section {
+                        if repo.isLoading {
+                            HStack {
+                                Text(L("Loading font source…"))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                ProgressView()
+                            }
+                        } else if let error = repo.error {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(L("Failed to load font source"))
+                                    .font(.subheadline)
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                        } else if let feed = repo.feed {
+                            let items = target == .emoji ? feed.emojis : feed.fonts
+                            if items.isEmpty {
+                                Text(L("No matching entries in this source"))
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(items) { entry in
+                                    repoRow(entry: entry, repoName: feed.name, isEmoji: target == .emoji)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text(repo.feed?.name ?? repo.url)
+                            .textCase(nil)
+                    }
                 }
-            }
 
-            Section {
-                Button {
-                    model.respring()
-                } label: {
-                    Label(L("Refresh SpringBoard"), systemImage: "arrow.clockwise")
+                Section {
+                    Button(role: .destructive) {
+                        showingRestoreFontsConfirm = true
+                    } label: {
+                        Label(L("Restore Default Fonts"), systemImage: "arrow.uturn.backward.circle")
+                    }
+                    .disabled(isBusy || !krwAccess.isActive)
+                } header: {
+                    Text(L("Restore & Reset"))
+                } footer: {
+                    Text(L("Restores the original system fonts backed up before your first change. Rebooting your device also restores defaults."))
                 }
+
+                Section {
+                    Button {
+                        needsSpringBoardRefresh = false
+                        model.respring()
+                    } label: {
+                        Label(L("Refresh SpringBoard"), systemImage: "arrow.clockwise")
+                    }
+                    .disabled(isBusy)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                ToolActionBottomBar(mode: bottomBarMode)
             }
         }
         .navigationTitle(L("System Font Replacement"))
@@ -486,18 +699,23 @@ struct SystemFontTool: View {
                 } label: {
                     Image(systemName: "shippingbox")
                 }
+                .accessibilityLabel(L("Font Repositories"))
             }
         }
         .task {
-            catalog.portExistingFonts()
-            refreshTargetSize()
+            refreshTargetSizes()
+            catalog.inspectLocalFontsIfNeeded()
             if catalog.repos.isEmpty {
                 await catalog.refreshRepos()
             }
         }
-        .onChange(of: target) { _ in refreshTargetSize() }
+        .onChange(of: target) { _ in
+            refreshTargetSizes()
+        }
         .onReceive(KRWAccessManager.shared.$state) { state in
-            if case .sandboxEscaped = state { refreshTargetSize() }
+            if case .sandboxEscaped = state {
+                refreshTargetSizes()
+            }
         }
         .fileImporter(
             isPresented: $showingImporter,
@@ -509,17 +727,171 @@ struct SystemFontTool: View {
                 guard let url = urls.first else { return }
                 do {
                     try catalog.importLocalFont(from: url)
-                    statusBanner = String(format: L("Imported font: %@"), url.lastPathComponent)
+                    feedback = ToolOperationFeedback(
+                        kind: .info,
+                        title: String(format: L("Imported font: %@"), url.lastPathComponent)
+                    )
                 } catch {
-                    statusBanner = L("Failed: ") + error.localizedDescription
+                    feedback = ToolOperationFeedback(
+                        kind: .error,
+                        title: L("Could not import font"),
+                        detail: error.localizedDescription
+                    )
                 }
             case .failure(let error):
-                statusBanner = L("Failed: ") + error.localizedDescription
+                feedback = ToolOperationFeedback(
+                    kind: .error,
+                    title: L("Could not import font"),
+                    detail: error.localizedDescription
+                )
             }
         }
         .sheet(isPresented: $showingRepoSheet) {
             FontRepoManagerSheet(catalog: catalog)
         }
+        .alert(L("Restore Default Fonts"), isPresented: $showingRestoreFontsConfirm) {
+            Button(L("Restore"), role: .destructive) {
+                Task { await restoreDefaultFonts() }
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("Original system fonts will be written back. Refresh SpringBoard afterward to apply."))
+        }
+    }
+
+    private func refreshTargetSizes() {
+        var sizes: [SystemFontTarget: Int64] = [:]
+        for item in SystemFontTarget.allCases {
+            sizes[item] = Self.targetFileSize(item)
+        }
+        targetSizes = sizes
+    }
+
+    nonisolated private static func targetFileSize(_ target: SystemFontTarget) -> Int64 {
+        var st = stat()
+        return stat(target.systemPath, &st) == 0 ? Int64(st.st_size) : 0
+    }
+
+    private enum FontFitEvaluation {
+        case ready
+        case missingChineseForTarget
+        case exceedsSize(limit: Int64)
+    }
+
+    private func evaluateFit(fontSize: Int64, hasCJK: Bool?) -> FontFitEvaluation {
+        let targets: [SystemFontTarget]
+        if target == .chinese {
+            if hasCJK == false { return .missingChineseForTarget }
+            targets = [.chinese]
+        } else if target == .regular {
+            targets = (hasCJK == true) ? [.regular, .chinese] : [.regular]
+        } else {
+            targets = [target]
+        }
+
+        for t in targets {
+            let limit = targetSizes[t] ?? Self.targetFileSize(t)
+            if limit > 0 && fontSize > limit {
+                return .exceedsSize(limit: limit)
+            }
+        }
+        return .ready
+    }
+
+    @ViewBuilder
+    private func localFontRow(_ font: ImportedLocalFont) -> some View {
+        let inspection = catalog.inspections[font.path]
+        let fontSize = inspection?.fileSize ?? catalog.fileSize(at: font.path)
+        let fit = evaluateFit(fontSize: fontSize, hasCJK: inspection?.hasCJK)
+        let isThisApplying = applyingItemID == font.id
+        let canApply: Bool = {
+            guard krwAccess.isActive, !isBusy else { return false }
+            if case .ready = fit { return true }
+            return false
+        }()
+
+        let sizeText = ByteCountFormatter.string(fromByteCount: fontSize, countStyle: .file)
+        let coverageText: String? = {
+            guard target != .emoji, let hasCJK = inspection?.hasCJK else { return nil }
+            return hasCJK ? L("Latin & Chinese") : L("Latin only")
+        }()
+        let metaLine = coverageText.map { "\(sizeText) · \($0)" } ?? sizeText
+
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(font.name)
+                    .font(catalog.previewFont(forPath: font.path, size: 17))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(L("AaBbCc 123456 字体预览"))
+                    .font(catalog.previewFont(forPath: font.path, size: 13))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(metaLine)
+                    .font(.caption)
+                    .foregroundStyle(isExceedingSize(fit) ? Color.red : Color.secondary)
+                    .lineLimit(1)
+
+                switch fit {
+                case .missingChineseForTarget:
+                    Text(L("No Chinese glyphs for Chinese target"))
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                case .exceedsSize(let limit):
+                    Text(String(format: L("Exceeds %@ limit"),
+                                ByteCountFormatter.string(fromByteCount: limit, countStyle: .file)))
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                case .ready:
+                    if let missing = inspection?.latinMissing, !missing.isEmpty {
+                        Text(L("Missing characters") + ": " + missing.joined())
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isThisApplying {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(minWidth: 58)
+            } else {
+                Button {
+                    Task {
+                        await applyFont(
+                            itemID: font.id,
+                            url: URL(fileURLWithPath: font.path),
+                            name: font.name,
+                            forcedTarget: nil
+                        )
+                    }
+                } label: {
+                    Text(L("Apply"))
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(.accentColor)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(!canApply)
+            }
+        }
+        .padding(.vertical, 2)
+        .onAppear {
+            catalog.inspectFontIfNeeded(at: font.path)
+        }
+    }
+
+    private func isExceedingSize(_ fit: FontFitEvaluation) -> Bool {
+        if case .exceedsSize = fit { return true }
+        return false
     }
 
     @ViewBuilder
@@ -527,195 +899,399 @@ struct SystemFontTool: View {
         let localURL = catalog.localCacheURL(for: entry, repoName: repoName, isEmoji: isEmoji)
         let isCached = localURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         let isDownloading = catalog.downloadingURLs.contains(entry.url)
+        let isThisApplying = applyingItemID == entry.id
 
-        Button {
-            if isCached, let localURL {
-                applyFont(url: localURL, name: entry.name, forcedTarget: isEmoji ? .emoji : nil)
-            } else {
-                Task {
-                    do {
-                        let downloaded = try await catalog.download(entry, repoName: repoName, isEmoji: isEmoji)
-                        statusBanner = String(format: L("Downloaded %@"), downloaded.lastPathComponent)
-                    } catch {
-                        statusBanner = L("Download failed: ") + error.localizedDescription
-                    }
-                }
-            }
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.name)
-                        .font(isCached && !isEmoji && localURL != nil
-                            ? SystemFontCatalogStore.previewFont(at: localURL!.path, size: 17)
-                            : .body)
-                        .foregroundStyle(.primary)
-                    Text(isCached ? L("Downloaded · Tap to apply") : L("Tap to download"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if isDownloading {
-                    ProgressView()
-                } else if isCached {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                } else {
-                    Image(systemName: "icloud.and.arrow.down")
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    private func targetFileSize(_ target: SystemFontTarget) -> Int64 {
-        var st = stat()
-        return stat(target.systemPath, &st) == 0 ? Int64(st.st_size) : 0
-    }
-
-    private func targetSizes(for fontPath: String) -> (fits: Bool, auto: [SystemFontTarget]) {
-        guard let raw = try? Data(contentsOf: URL(fileURLWithPath: fontPath)) else { return (false, [target]) }
-        let auto = targetsForFont(raw)
-        let size = (try? FileManager.default.attributesOfItem(atPath: fontPath)[.size] as? Int64) ?? 0
-        let fits = auto.allSatisfy { target in
-            let limit = targetFileSize(target)
-            return limit <= 0 || size <= limit
-        }
-        return (fits, auto)
-    }
-
-    private func localFontRow(_ font: ImportedLocalFont) -> some View {
-        let fontSize = (try? FileManager.default.attributesOfItem(atPath: font.path)[.size] as? Int64) ?? 0
-        let fits = targetSizes(for: font.path).fits
-        return HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(font.name)
-                    .font(SystemFontCatalogStore.previewFont(at: font.path, size: 17))
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name)
+                    .font(isCached && !isEmoji && localURL != nil
+                        ? catalog.previewFont(forPath: localURL!.path, size: 17)
+                        : .body)
                     .foregroundStyle(.primary)
-                Text(L("AaBbCc 123456 字体预览"))
-                    .font(SystemFontCatalogStore.previewFont(at: font.path, size: 13))
-                    .foregroundStyle(.secondary)
-                Text(ByteCountFormatter.string(fromByteCount: fontSize, countStyle: .file))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(isCached ? L("Downloaded") : L("Available to download"))
                     .font(.caption)
-                    .foregroundStyle(fits ? Color.secondary : Color.red)
-                if let raw = try? Data(contentsOf: URL(fileURLWithPath: font.path)),
-                   let cov = SystemFontPorter.coverage(raw) {
-                    Text(cov.cjkSampleMissing == 0 ? L("Latin + Chinese glyphs") : L("Latin only; Chinese falls back to the system font"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    if !cov.latinComplete {
-                        Text(L("Missing characters") + ": " + cov.latinMissing.joined())
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isDownloading || isThisApplying {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(minWidth: 58)
+            } else if isCached, let localURL {
+                Button {
+                    Task {
+                        await applyFont(
+                            itemID: entry.id,
+                            url: localURL,
+                            name: entry.name,
+                            forcedTarget: isEmoji ? .emoji : nil
+                        )
                     }
+                } label: {
+                    Text(L("Apply"))
+                        .font(.subheadline.weight(.semibold))
                 }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(.accentColor)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(isBusy || !krwAccess.isActive)
+            } else {
+                Button {
+                    Task {
+                        do {
+                            let downloaded = try await catalog.download(entry, repoName: repoName, isEmoji: isEmoji)
+                            feedback = ToolOperationFeedback(
+                                kind: .info,
+                                title: String(format: L("Downloaded %@"), downloaded.lastPathComponent)
+                            )
+                        } catch {
+                            feedback = ToolOperationFeedback(
+                                kind: .error,
+                                title: L("Download failed"),
+                                detail: error.localizedDescription
+                            )
+                        }
+                    }
+                } label: {
+                    Text(L("Download"))
+                        .font(.subheadline.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(isBusy)
             }
-            Spacer()
-            Button {
-                applyFont(url: URL(fileURLWithPath: font.path), name: font.name)
-            } label: {
-                Label(L("Replace"), systemImage: "arrow.down.doc.fill")
+        }
+        .padding(.vertical, 2)
+        .onAppear {
+            if isCached, !isEmoji, let localURL {
+                catalog.ensureRepoPreviewLoaded(at: localURL.path)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(!krwAccess.isActive || isApplying || krwAccess.busy || !fits)
         }
     }
 
     /// A CJK font must go to both SFUI (Latin) and PingFang (Chinese)
     /// because iOS renders Chinese UI text from PingFang, not from SFUI.
-    private func targetsForFont(_ raw: Data) -> [SystemFontTarget] {
-        if let forced = forcedTargetOverride { return [forced] }
-        if target == .regular || target == .chinese {
-            if let cov = SystemFontPorter.coverage(raw), cov.cjkSampleMissing == 0 {
-                return [.regular, .chinese]
-            }
+    private static func resolveTargets(
+        selectedTarget: SystemFontTarget,
+        forcedTarget: SystemFontTarget?,
+        hasCJK: Bool
+    ) -> [SystemFontTarget] {
+        if let forced = forcedTarget { return [forced] }
+        if selectedTarget == .chinese {
+            return hasCJK ? [.chinese] : []
         }
-        return [target]
+        if selectedTarget == .regular {
+            return hasCJK ? [.regular, .chinese] : [.regular]
+        }
+        return [selectedTarget]
     }
 
-    private func applyFont(url: URL, name: String, forcedTarget: SystemFontTarget? = nil) {
-        forcedTargetOverride = forcedTarget
-        guard let raw = try? Data(contentsOf: url) else {
-            statusBanner = L("Could not read") + " " + url.path
-            forcedTargetOverride = nil
+    private func applyFont(itemID: String, url: URL, name: String, forcedTarget: SystemFontTarget?) async {
+        guard !isBusy else { return }
+        guard krwAccess.isActive else {
+            krwAccess.activate()
+            feedback = ToolOperationFeedback(
+                kind: .warning,
+                title: L("System access is still starting"),
+                detail: L("Activating system file access; try again when it is active.")
+            )
             return
         }
-        let targets = targetsForFont(raw)
-        forcedTargetOverride = nil
+
         isApplying = true
-        statusBanner = nil
-        applyFontSequence(url: url, raw: raw, name: name, targets: targets, index: 0,
-                          messages: [], succeeded: false)
+        applyingItemID = itemID
+        progressTitle = String(format: L("Preparing %@…"), name)
+        progressSubtitle = nil
+        feedback = nil
+
+        defer {
+            isApplying = false
+            applyingItemID = nil
+            progressTitle = ""
+            progressSubtitle = nil
+        }
+
+        let selectedTarget = self.target
+        let readResult: (raw: Data?, hasCJK: Bool) = await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: url) else { return (nil, false) }
+            let hasCJK = SystemFontPorter.coverage(data)?.cjkSampleMissing == 0
+            return (data, hasCJK)
+        }.value
+
+        guard let raw = readResult.raw else {
+            feedback = ToolOperationFeedback(
+                kind: .error,
+                title: L("Could not read font file"),
+                technicalDetails: url.lastPathComponent
+            )
+            return
+        }
+
+        let targets = Self.resolveTargets(
+            selectedTarget: selectedTarget,
+            forcedTarget: forcedTarget,
+            hasCJK: readResult.hasCJK
+        )
+        guard !targets.isEmpty else {
+            feedback = ToolOperationFeedback(
+                kind: .warning,
+                title: L("No Chinese glyphs found"),
+                detail: L("This font has no Chinese glyphs. Choose a font with Chinese coverage to replace Chinese.")
+            )
+            return
+        }
+
+        var succeededTargets: [SystemFontTarget] = []
+        var failureReasons: [String] = []
+        var technicalLines: [String] = []
+
+        for (idx, t) in targets.enumerated() {
+            progressTitle = String(format: L("Applying %@…"), name)
+            progressSubtitle = targets.count > 1
+                ? String(format: L("%@ (%d of %d)"), t.title, idx + 1, targets.count)
+                : t.title
+
+            let prepared: Result<Data, FontPrepareError> = await Task.detached(priority: .userInitiated) {
+                Self.prepareFontData(raw: raw, for: t)
+            }.value
+
+            let payload: Data
+            switch prepared {
+            case .success(let data):
+                payload = data
+            case .failure(let error):
+                failureReasons.append("\(t.title): \(error.userMessage)")
+                technicalLines.append("[\(t.title)] \(error.userMessage)")
+                continue
+            }
+
+            let result = await registry.stageOrWriteAsync(
+                data: payload,
+                targetPath: t.systemPath,
+                label: "font-\(name)-\(t.rawValue)"
+            )
+            technicalLines.append("[\(t.title)] \(result.message)")
+            if result.ok {
+                succeededTargets.append(t)
+                reloadFontDaemons()
+            } else {
+                failureReasons.append("\(t.title): \(L("Write failed"))")
+            }
+        }
+
+        refreshTargetSizes()
+
+        let latinOnlyNote: String? = (selectedTarget == .regular && forcedTarget == nil && !readResult.hasCJK)
+            ? L("This font has no Chinese glyphs; Chinese stays on its current font.")
+            : nil
+
+        if !succeededTargets.isEmpty && failureReasons.isEmpty {
+            needsSpringBoardRefresh = true
+            refreshSummaryTitle = String(format: L("Applied “%@”"), name)
+            if let latinOnlyNote {
+                feedback = ToolOperationFeedback(
+                    kind: .info,
+                    title: String(format: L("Applied “%@” to %@"), name, succeededTargets.map(\.title).joined(separator: " & ")),
+                    detail: latinOnlyNote
+                )
+            } else {
+                feedback = nil
+            }
+        } else if !succeededTargets.isEmpty {
+            needsSpringBoardRefresh = true
+            refreshSummaryTitle = L("Partially applied")
+            let partialTitle = failureReasons.count == 1
+                ? String(format: L("Updated %@, but 1 target failed"),
+                         succeededTargets.map(\.title).joined(separator: " & "))
+                : String(format: L("Updated %@, but %d targets failed"),
+                         succeededTargets.map(\.title).joined(separator: " & "),
+                         failureReasons.count)
+            feedback = ToolOperationFeedback(
+                kind: .warning,
+                title: partialTitle,
+                detail: failureReasons.joined(separator: " · "),
+                technicalDetails: technicalLines.joined(separator: "\n")
+            )
+        } else {
+            feedback = ToolOperationFeedback(
+                kind: .error,
+                title: L("Could not apply font"),
+                detail: failureReasons.first,
+                technicalDetails: technicalLines.joined(separator: "\n")
+            )
+        }
     }
 
-    private func applyFontSequence(url: URL, raw: Data, name: String, targets: [SystemFontTarget],
-                                   index: Int, messages: [String], succeeded: Bool) {
-        guard index < targets.count else {
+    private enum FontPrepareError: Error {
+        case message(String)
+        var userMessage: String {
+            switch self { case .message(let m): return m }
+        }
+    }
+
+    nonisolated private static func prepareFontData(raw: Data, for target: SystemFontTarget) -> Result<Data, FontPrepareError> {
+        if target == .regular { _ = SystemFontTemplateStore.originalSFUI() }
+        if target == .chinese { _ = SystemFontTemplateStore.originalPingFangUI() }
+
+        let limit = targetFileSize(target)
+        if target == .emoji {
+            if limit > 0, Int64(raw.count) > limit {
+                return .failure(.message(String(
+                    format: L("Font is %@; target only has %@"),
+                    ByteCountFormatter.string(fromByteCount: Int64(raw.count), countStyle: .file),
+                    ByteCountFormatter.string(fromByteCount: limit, countStyle: .file)
+                )))
+            }
+            return .success(raw)
+        }
+
+        var candidate: Data?
+        if target == .chinese {
+            candidate = SystemFontPorter.pingFangCollection(
+                from: raw,
+                fitTarget: (upm: Int(target.originalUPM), ascent: target.cachedAscent, descent: target.cachedDescent)
+            )
+        } else if target == .regular {
+            // Lara-style: use the original SFUI variable font as the skeleton
+            // so names, all fvar instances and weights resolve; inject the
+            // scaled imported glyphs instead of rebuilding a static one-face SFUI.
+            guard let template = SystemFontTemplateStore.originalSFUI(),
+                  let patched = SystemFontPorter.laraPort(
+                    source: raw, template: template, targetUPM: Int(target.originalUPM),
+                    cachedAscent: target.cachedAscent, cachedDescent: target.cachedDescent
+                  ) else {
+                return .failure(.message(L("Original system font backup is unavailable; reboot once and try again.")))
+            }
+            candidate = patched
+        } else if var ported = SystemFontPorter.port(raw, options: target.portOptions(for: raw)) {
+            if SystemFontPorter.fitToCachedLineBox(
+                &ported, targetUPM: Int(target.originalUPM), cachedAscent: target.cachedAscent,
+                cachedDescent: target.cachedDescent, cjkOnly: false
+            ) != nil {
+                candidate = ported
+            }
+        }
+
+        guard let ported = candidate else {
+            return .failure(.message(String(format: L("Could not prepare font for %@"), target.title)))
+        }
+        if limit > 0, Int64(ported.count) > limit {
+            return .failure(.message(String(
+                format: L("Font is %@; target only has %@"),
+                ByteCountFormatter.string(fromByteCount: Int64(ported.count), countStyle: .file),
+                ByteCountFormatter.string(fromByteCount: limit, countStyle: .file)
+            )))
+        }
+        return .success(ported)
+    }
+
+    private func restoreDefaultFonts() async {
+        guard !isBusy else { return }
+        guard krwAccess.isActive else {
+            krwAccess.activate()
+            feedback = ToolOperationFeedback(
+                kind: .warning,
+                title: L("System access is still starting"),
+                detail: L("Activating system file access; try again when it is active.")
+            )
+            return
+        }
+
+        isApplying = true
+        progressTitle = L("Restoring default fonts…")
+        progressSubtitle = nil
+        feedback = nil
+
+        defer {
             isApplying = false
-            statusBanner = messages.joined(separator: "\n")
-            if succeeded {
-                // Font files only take effect in already-running SpringBoard
-                // after it reloads them; do it for the user.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { RespringBridge.request() }
+            progressTitle = ""
+            progressSubtitle = nil
+        }
+
+        let items: [(SystemFontTarget, Data)] = await Task.detached(priority: .userInitiated) {
+            var found: [(SystemFontTarget, Data)] = []
+            if let data = SystemFontTemplateStore.originalSFUIBackup() {
+                found.append((.regular, data))
             }
+            if let data = SystemFontTemplateStore.originalPingFangBackup() {
+                found.append((.chinese, data))
+            }
+            return found
+        }.value
+
+        guard !items.isEmpty else {
+            feedback = ToolOperationFeedback(
+                kind: .info,
+                title: L("No font backups found"),
+                detail: L("No original font backups found. A reboot also restores default fonts.")
+            )
             return
         }
-        let t = targets[index]
-        var source = url
-        var failure: String?
-        if t != .emoji {
-            let sourceUPM = Double(SystemFontPorter.verticalMetrics(raw, sfntOffset: SystemFontPorter.firstFaceOffset(raw))?.unitsPerEm ?? 0)
-            var candidate: Data?
-            let boxAscent = sourceUPM > 0 ? t.cachedAscent * sourceUPM / t.originalUPM : 0
-            let boxDescent = sourceUPM > 0 ? t.cachedDescent * sourceUPM / t.originalUPM : 0
-            if t == .chinese {
-                candidate = SystemFontPorter.pingFangCollection(
-                    from: raw, advanceScale: sourceUPM > 0 ? t.originalUPM / sourceUPM : 1,
-                    reflowBox: (boxAscent, boxDescent))
-            } else {
-                var p = SystemFontPorter.port(raw, options: t.portOptions(for: raw))
-                if t == .regular, let data = p, boxAscent > 0,
-                   let laid = SystemFontPorter.layoutPinyinFace(data, boxAscent: boxAscent, boxDescent: boxDescent) {
-                    p = laid
-                }
-                if t != .emoji, var data = p, sourceUPM > 0 {
-                    _ = SystemFontPorter.scaleAdvances(&data, factor: t.originalUPM / sourceUPM)
-                    p = data
-                }
-                candidate = p
-            }
-            if let ported = candidate {
-                let processed = URL(fileURLWithPath: NSTemporaryDirectory())
-                    .appendingPathComponent("facet-\(t.rawValue)-" + url.lastPathComponent)
-                do {
-                    try ported.write(to: processed, options: .atomic)
-                    source = processed
-                } catch {
-                    failure = L("Failed: ") + error.localizedDescription
-                }
-            } else {
-                failure = L("Failed: ") + t.title
-            }
-        }
-        if let failure {
-            applyFontSequence(url: url, raw: raw, name: name, targets: targets, index: index + 1,
-                              messages: messages + [failure], succeeded: succeeded)
-            return
-        }
-        registry.stageOrWriteFileAsync(sourceURL: source, targetPath: t.systemPath,
-                                       label: "font-\(name)-\(t.rawValue)") { result in
-            var msg = "["
-            msg += t.title
-            msg += "] "
-            msg += result.message
+
+        var restoredCount = 0
+        var failedCount = 0
+        var technicalLines: [String] = []
+
+        for (idx, (t, data)) in items.enumerated() {
+            progressSubtitle = items.count > 1
+                ? String(format: L("%@ (%d of %d)"), t.title, idx + 1, items.count)
+                : t.title
+
+            let result = await registry.stageOrWriteAsync(
+                data: data,
+                targetPath: t.systemPath,
+                label: "font-restore-\(t.rawValue)"
+            )
+            technicalLines.append("[\(t.title)] \(result.message)")
             if result.ok {
-                for daemon in ["fontd", "com.apple.fontd", "CoreTextServicesD"] {
-                    let rc = SystemOTATool.runCommand("/usr/bin/killall", [daemon])
-                    if rc == 0 { msg += " killed \(daemon)" }
-                }
+                restoredCount += 1
+                reloadFontDaemons()
+            } else {
+                failedCount += 1
             }
-            applyFontSequence(url: url, raw: raw, name: name, targets: targets, index: index + 1,
-                              messages: messages + [msg], succeeded: succeeded || result.ok)
+        }
+
+        refreshTargetSizes()
+
+        if restoredCount > 0 && failedCount == 0 {
+            needsSpringBoardRefresh = true
+            refreshSummaryTitle = L("Default fonts restored")
+            feedback = nil
+        } else if restoredCount > 0 {
+            needsSpringBoardRefresh = true
+            refreshSummaryTitle = L("Partially restored")
+            feedback = ToolOperationFeedback(
+                kind: .warning,
+                title: L("Some default fonts could not be restored"),
+                detail: L("Rebooting your device will restore any remaining system fonts."),
+                technicalDetails: technicalLines.joined(separator: "\n")
+            )
+        } else {
+            feedback = ToolOperationFeedback(
+                kind: .error,
+                title: L("Could not restore default fonts"),
+                detail: L("Rebooting your device also restores defaults."),
+                technicalDetails: technicalLines.joined(separator: "\n")
+            )
+        }
+    }
+
+    private func reloadFontDaemons() {
+        // Cyanide's font overwrite also restarts the lock-screen clock
+        // owners. A SpringBoard respring alone leaves chronod/PosterBoard and
+        // widget processes holding the previous font.
+        for daemon in ["fontd", "com.apple.fontd", "CoreTextServicesD", "chronod", "PosterBoard"] {
+            let rc = SystemOTATool.runCommand("/usr/bin/killall", [daemon])
+            if rc == 0 {
+                FacetLog.shared.append("[font] reloaded \(daemon)")
+            }
         }
     }
 }
