@@ -80,15 +80,48 @@ struct ToolsView: View {
         ])
     }
 
+    private var previewSystemTools: [ToolEntry] {
+        [
+            ToolEntry(icon: "textformat",
+                      title: L("System Font Replacement"),
+                      detail: L("Replace system fonts and Emoji (VFS)"),
+                      destination: AnyView(SystemFontTool())),
+            ToolEntry(icon: "cpu",
+                      title: "MobileGestalt",
+                      detail: L("Dynamic Island, Apple Intelligence & custom keys"),
+                      destination: AnyView(MobileGestaltTool())),
+            ToolEntry(icon: "nosign",
+                      title: L("System OTA Updates"),
+                      detail: L("Disable or restore iOS OTA automatic updates"),
+                      destination: AnyView(SystemOTATool())),
+            ToolEntry(icon: "paintpalette",
+                      title: L("System Accent Color"),
+                      detail: L("Edit global system blue/green/red accent colors in place"),
+                      destination: AnyView(SystemAccentColorTool())),
+            ToolEntry(icon: "folder",
+                      title: L("Root File Browser"),
+                      detail: L("Browse, inspect and export system root files"),
+                      destination: AnyView(RootFileBrowserTool())),
+            ToolEntry(icon: "paintbrush",
+                      title: L("Desktop Material & UI Presets"),
+                      detail: L("Dock/Folder tinting, blur and clean UI presets"),
+                      destination: AnyView(DesktopMaterialTool())),
+        ]
+    }
+
     var body: some View {
         List {
-            Section("KRW") {
+            Section(L("System Utilities (Preview)")) {
                 NavigationLink {
                     KernelConsole()
                 } label: {
                     ToolRow(icon: "terminal",
                             title: L("Kernel console"),
                             detail: L("Terminus kernel read/write, KASLR status and events"))
+                }
+
+                ForEach(previewSystemTools) { tool in
+                    toolRow(tool)
                 }
             }
 

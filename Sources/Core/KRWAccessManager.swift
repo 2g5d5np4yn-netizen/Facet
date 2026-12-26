@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
+//  KRWAccessManager.swift
+//  Orchestrates the Terminus-backed file access: sandbox token escape and
+//  root credential elevation. The kernel session is owned by TerminusController.
+//
+
+import Combine
+import Foundation
+
+enum KRWAccessState: Equatable {
+    case inactive
+    case initializing
+    /// Sandbox tokens are consumed: every path is readable and descriptors can
+    /// be made writable through their fileglob.
+    case sandboxEscaped
+    case failed(String)
+
+    var isActive: Bool { self == .sandboxEscaped }
+
+    var label: String {
+        switch self {
+        case .inactive: return L("Inactive")
+        case .initializing: return L("Activating…")
+        case .sandboxEscaped: return L("System file access active")
+        case .failed(let message): return message
+        }
+    }
+}
+
+final class KRWAccessManager: ObservableObject {
+    static let shared = KRWAccessManager()
+
+    /// Tokens are only valid for the process that issued them, so the state is
+    /// never restored across launches; the user opt-in is.
+    static let autoActivateKey = "Facet.KRWAccess.autoActivate"
+
+    @Published private(set) var state: KRWAccessState = .inactive
+    @Published private(set) var lastMessage = ""
+
+    private let queue = DispatchQueue(label: "com.huami.facet.krwaccess", qos: .userInitiated)
+    private var cancellables = Set<AnyCancellable>()
+    private var started = false
+    private var waitingForTerminus = false
+
+    private init() {}
+
+    var isActive: Bool { state.isActive }
+
+    var canActivate: Bool {
+        switch state {
+        case .inactive, .failed: return true
+        default: return false
+        }
+    }
+
+    func activate() {
+        guard !started else { return }
+        started = true
+        set(.initializing, L("Waiting for Terminus"))
+        let controller = TerminusController.shared
+        guard controller.isSupported else {
+            fail(L("Unsupported target"))
+            return
+        }
+        controller.$phase
+            .receive(on: RunLoop.main)
+            .sink { [weak self] phase in
+                guard let self, self.waitingForTerminus else { return }
+                switch phase {
+                case .ready:
+                    self.waitingForTerminus = false
+                    self.runEscape()
+                case .failed(let message):
+                    self.waitingForTerminus = false
+                    self.fail(L("Terminus init failed") + ": " + message)
+                default:
+                    break
+                }
+            }
+            .store(in: &cancellables)
+        if controller.phase == .ready {
+            runEscape()
+        } else {
+            waitingForTerminus = true
+            controller.initialize()
+        }
+    }
+
+    func launchIfEnabled() {
+        let enabled = UserDefaults.standard.bool(forKey: Self.autoActivateKey)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard enabled, self?.state == .inactive else { return }
+            self?.activate()
+        }
+    }
+
+    private func set(_ newState: KRWAccessState, _ message: String) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        state = newState
+        lastMessage = message
+        Task { @MainActor in
+            FacetLog.shared.append("[krw] \(newState.label): \(message)")
+        }
+    }
+
+    private func fail(_ message: String) {
+        set(.failed(message), message)
+        ToolBackendRegistry.shared.backend = LocalStagingToolBackend()
+    }
+
+    private func runEscape() {
+        queue.async { [weak self] in
+            FacetKRWFileSetLogHandler { message in
+                Task { @MainActor in FacetLog.shared.append("[krw] " + message) }
+            }
+            FacetKRWFileSetDurableLog((NSTemporaryDirectory() + "KRWFile-c.log"))
+            guard FacetKRWFilePrepare() == 0 else {
+                DispatchQueue.main.async { self?.fail(FacetKRWFileLastError()) }
+                return
+            }
+            var failure: NSString?
+            guard let tokens = FacetKRWIssueSandboxTokens(["/", "/private/var"], &failure),
+                  !tokens.isEmpty else {
+                DispatchQueue.main.async {
+                    self?.fail((failure as String?) ?? FacetKRWFileLastError())
+                }
+                return
+            }
+            var consumed = 0
+            for path in tokens.keys.sorted() {
+                if let token = tokens[path], hd_consume_token(token) >= 0 { consumed += 1 }
+            }
+            guard consumed > 0 else {
+                DispatchQueue.main.async {
+                    self?.fail(L("sandbox tokens were issued but none could be consumed"))
+                }
+                return
+            }
+            let mobileFD = open("/private/var/mobile", O_RDONLY | O_DIRECTORY)
+            guard mobileFD >= 0 else {
+                DispatchQueue.main.async {
+                    self?.fail("open /private/var/mobile: errno \(errno)")
+                }
+                return
+            }
+            close(mobileFD)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.set(.sandboxEscaped, L("Tokens consumed") + ": \(consumed)")
+                ToolBackendRegistry.shared.backend = KRWSystemToolBackend.shared
+            }
+        }
+    }
+}
+
+/// A read-only descriptor whose fileglob was given FWRITE, together with the
+/// sibling copies that must stay open while the KRW read carrier walks the fd
+/// table (it dereferences the qword 0x28 past every address, i.e. fd+5).
+final class KRWUnlockedDescriptor {
+    private var copies: [Int32] = []
+    let fd: Int32
+
+    /// `system` targets live on the sealed root volume and additionally need
+    /// the mount made writable and the vnode writecount bumped.
+    private let system: Bool
+
+    private init(fd: Int32, copies: [Int32], system: Bool) {
+        self.fd = fd
+        self.copies = copies
+        self.system = system
+    }
+
+    /// Returns the unlocked descriptor, or nil and a user-facing reason.
+    static func open(_ path: String, system: Bool = false) -> (handle: KRWUnlockedDescriptor?, error: String?) {
+        var copies: [Int32] = []
+        for _ in 0..<8 {
+            let f = Darwin.open(path, O_RDONLY)
+            if f >= 0 { copies.append(f) }
+        }
+        guard let lowest = copies.min(),
+              (lowest..<lowest + Int32(6)).allSatisfy({ copies.contains($0) }) else {
+            copies.forEach { Darwin.close($0) }
+            return (nil, "\(path): could not open 8 consecutive descriptors (errno \(errno))")
+        }
+        let rc = system ? FacetKRWFileUnlockSystemDescriptor(lowest) : FacetKRWFileMakeDescriptorWritable(lowest)
+        guard rc == 0 else {
+            copies.forEach { Darwin.close($0) }
+            return (nil, FacetKRWFileLastError())
+        }
+        return (KRWUnlockedDescriptor(fd: lowest, copies: copies, system: system), nil)
+    }
+
+    private var restored = false
+
+    /// Must run before the descriptors are closed: closing with FWRITE still
+    /// set panics on the kernel's v_writecount underflow check. If the
+    /// restore fails the descriptors are deliberately kept open.
+    func closeAll() {
+        if !restored, !copies.isEmpty {
+            let rc = system ? FacetKRWFileRestoreSystemDescriptor(fd) : FacetKRWFileRestoreDescriptor(fd)
+            restored = rc == 0
+            if !restored { return }
+        }
+        copies.forEach { Darwin.close($0) }
+        copies = []
+    }
+
+    deinit { closeAll() }
+}
+
+/// Real file backend backed by the Terminus KRW session. Reads work once the
+/// sandbox is escaped; root-owned files on the writable data volume are
+/// written in place by granting FWRITE to a read-only descriptor's fileglob.
+/// Sealed /System volumes stay read-only.
+final class KRWSystemToolBackend: SystemToolBackend {
+    static let shared = KRWSystemToolBackend()
+
+    var displayName: String { L("KRW (Terminus)") + " — " + KRWAccessManager.shared.state.label }
+
+    var isSystemWriteAvailable: Bool { KRWAccessManager.shared.isActive }
+
+    private let staging = LocalStagingToolBackend()
+
+    func readFile(at path: String) -> Data? {
+        guard KRWAccessManager.shared.isActive else { return nil }
+        return try? Data(contentsOf: URL(fileURLWithPath: path))
+    }
+
+    func stageOrWrite(data: Data, targetPath: String, label: String) -> ToolOperationResult {
+        guard KRWAccessManager.shared.isActive else {
+            let staged = staging.stageOrWrite(data: data, targetPath: targetPath, label: label)
+            return ToolOperationResult(
+                ok: staged.ok,
+                message: L("System file access is not active; staged locally") + ". " + staged.message,
+                stagedURL: staged.stagedURL)
+        }
+        let result = Self.writeDirectly(data, to: targetPath)
+        if result.ok { return result }
+        // Keep a copy the user can inspect or push later.
+        let staged = staging.stageOrWrite(data: data, targetPath: targetPath, label: label)
+        return ToolOperationResult(ok: false,
+                                   message: result.message + " → " + staged.message,
+                                   stagedURL: staged.stagedURL)
+    }
+
+    func stageOrWriteFile(sourceURL: URL, targetPath: String, label: String) -> ToolOperationResult {
+        guard let data = try? Data(contentsOf: sourceURL) else {
+            return ToolOperationResult(ok: false, message: L("Could not read") + " " + sourceURL.path)
+        }
+        return stageOrWrite(data: data, targetPath: targetPath, label: label)
+    }
+
+    /// Paths on the sealed root volume (read-only mount, SSV).
+    static func isSealedSystemPath(_ path: String) -> Bool {
+        ["/System/", "/usr/", "/Library/", "/Developer/"].contains { path.hasPrefix($0) }
+    }
+
+    /// Sealed-volume overwrite through the page cache (Filza's recipe): the
+    /// payload cannot exceed the file's size because the file cannot be
+    /// truncated or extended without a write-permission credential.
+    static func overwriteSealed(_ data: Data, to path: String) -> ToolOperationResult {
+        let (handle, unlockError) = KRWUnlockedDescriptor.open(path, system: true)
+        guard let handle else {
+            return ToolOperationResult(ok: false, message: unlockError ?? "unlock failed")
+        }
+        defer { handle.closeAll() }
+        let fd = handle.fd
+        var st = stat()
+        guard fstat(fd, &st) == 0 else {
+            return ToolOperationResult(ok: false, message: "\(path): fstat errno \(errno)") }
+        let size = Int(st.st_size)
+        guard data.count <= size else {
+            return ToolOperationResult(ok: false, message: "\(path): payload \(data.count) bytes exceeds file size \(size)")
+        }
+        let payload = padded(data, toSize: size)
+        guard let map = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0),
+              map != MAP_FAILED else {
+            return ToolOperationResult(ok: false, message: "\(path): mmap errno \(errno) (\(String(cString: strerror(errno))))")
+        }
+        payload.withUnsafeBytes { raw in
+            _ = memcpy(map, raw.baseAddress!, payload.count)
+        }
+        let sync = msync(map, size, MS_SYNC)
+        munmap(map, size)
+        return ToolOperationResult(ok: true, message: "\(path): \(payload.count) bytes via page cache (msync=\(sync))")
+    }
+
+    /// Writes in place without recreating the file so owner, mode and xattrs
+    /// of the system file are preserved. Owned files go straight through
+    /// open(O_WRONLY); everything else gets FWRITE on its fileglob.
+    static func writeDirectly(_ data: Data, to path: String) -> ToolOperationResult {
+        if data.isEmpty {
+            return ToolOperationResult(ok: false, message: "\(path): empty payload")
+        }
+        if isSealedSystemPath(path) {
+            return overwriteSealed(data, to: path)
+        }
+        var payload = data
+        var fd = open(path, O_WRONLY | O_TRUNC)
+        var unlocked: KRWUnlockedDescriptor?
+        if fd < 0 && (errno == EACCES || errno == EPERM) {
+            let (handle, unlockError) = KRWUnlockedDescriptor.open(path)
+            if let handle {
+                unlocked = handle
+                fd = handle.fd
+                lseek(fd, 0, SEEK_SET)
+                // ftruncate authorizes against the descriptor's mobile
+                // credential, so a root-owned file keeps its size: pad the
+                // payload out to the existing length instead.
+                var st = stat()
+                if fstat(fd, &st) == 0, data.count < Int(st.st_size) {
+                    payload = Self.padded(data, toSize: Int(st.st_size))
+                }
+            } else {
+                return ToolOperationResult(ok: false, message: unlockError ?? "unlock failed")
+            }
+        }
+        guard fd >= 0 else {
+            return ToolOperationResult(ok: false, message: "\(path): errno \(errno) (\(String(cString: strerror(errno))))")
+        }
+        defer {
+            if let unlocked { unlocked.closeAll() } else { close(fd) }
+        }
+        var offset = 0
+        let ok = payload.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return true }
+            while offset < payload.count {
+                let n = write(fd, base + offset, payload.count - offset)
+                if n <= 0 { return false }
+                offset += n
+            }
+            return true
+        }
+        guard ok else {
+            return ToolOperationResult(ok: false, message: "\(path): write errno \(errno) (\(String(cString: strerror(errno))))")
+        }
+        fsync(fd)
+        return ToolOperationResult(ok: true, message: "\(path): \(payload.count) bytes" + (unlocked != nil ? " (fileglob)" : ""))
+    }
+
+    /// Grows a plist to at least `toSize` bytes without changing its meaning,
+    /// so root-owned targets that cannot be truncated stay valid.
+    static func padded(_ data: Data, toSize to: Int) -> Data {
+        guard data.count < to else { return data }
+        let gap = to - data.count
+        if data.count >= 32, data.prefix(8) == Data("bplist00".utf8) {
+            // Binary plist: trailer is the last 32 bytes; the offset table
+            // starts at the big-endian offset in trailer+16. Insert a gap
+            // before the offset table and move that offset.
+            var out = data
+            let trailerStart = out.count - 32
+            var tableOffset: UInt64 = 0
+            for i in 0..<8 { tableOffset = (tableOffset << 8) | UInt64(out[trailerStart + 16 + i]) }
+            let table = out.subdata(in: (Int(tableOffset)..<trailerStart))
+            var trailer = out.subdata(in: trailerStart..<out.count)
+            let newOffset = tableOffset + UInt64(gap)
+            for i in 0..<8 { trailer[16 + i] = UInt8((newOffset >> (8 * (7 - i))) & 0xff) }
+            out.removeSubrange(Int(tableOffset)..<out.count)
+            out.append(Data(repeating: 0, count: gap))
+            out.append(table)
+            out.append(trailer)
+            return out
+        }
+        if let text = String(data: data, encoding: .utf8),
+           let range = text.range(of: "</plist>", options: .backwards) {
+            // XML plist: whitespace between the last element and the root's
+            // closing tag is insignificant.
+            var out = text
+            out.insert(contentsOf: String(repeating: " ", count: gap), at: range.lowerBound)
+            return Data(out.utf8)
+        }
+        return data + Data(repeating: 0, count: gap)
+    }
+}

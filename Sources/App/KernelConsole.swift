@@ -7,6 +7,7 @@ struct KernelConsole: View {
     private let kernel = KernelSummary()
     private let process = ProcessInfo.processInfo
     @StateObject private var terminus = TerminusController.shared
+    @StateObject private var krwAccess = KRWAccessManager.shared
     @State private var entries: [Entry] = []
     @State private var warningsOnly = false
     @State private var started = false
@@ -129,6 +130,32 @@ struct KernelConsole: View {
                 Text(L("Terminus kernel read/write"))
             } footer: {
                 Text(L("Terminus uses an exact device/build profile. Initialization resolves KASLR and prepares the ANE primitive, which can take a while. The probe only touches its scratch span and restores it. The session stays active until you close it."))
+            }
+
+            Section {
+                LabeledContent(L("File access"), value: krwAccess.state.label)
+                if !krwAccess.lastMessage.isEmpty {
+                    Text(krwAccess.lastMessage).font(.footnote).foregroundStyle(.secondary)
+                }
+                if krwAccess.state == .sandboxEscaped {
+                    Label(L("System files under /private/var and on the sealed /System volume can be rewritten in place."), systemImage: "checkmark.circle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Button {
+                    krwAccess.activate()
+                } label: {
+                    Label(L("Activate system file access"), systemImage: "folder.badge.gearshape")
+                }
+                .disabled(!krwAccess.canActivate)
+                Toggle(L("Activate on launch"), isOn: Binding(
+                    get: { UserDefaults.standard.bool(forKey: KRWAccessManager.autoActivateKey) },
+                    set: { UserDefaults.standard.set($0, forKey: KRWAccessManager.autoActivateKey) }
+                ))
+                .font(.footnote)
+            } header: {
+                Text(L("KRW system file access"))
+            } footer: {
+                Text(L("Issues sandbox tokens for / and /private/var so the tools can read system files. Root-owned files are rewritten by unlocking an open descriptor; files on the sealed /System volume go through the page cache and cannot grow beyond their original size. Tokens only last for this launch."))
             }
 
             Section {

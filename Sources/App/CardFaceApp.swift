@@ -17,6 +17,8 @@ struct FacetApp: App {
 
     init() {
         Hotd0g.consumeSavedTokens()
+        KRWFileSelfTest.shared.startIfRequested()
+        KRWAccessManager.shared.launchIfEnabled()
     }
 
     var body: some Scene {

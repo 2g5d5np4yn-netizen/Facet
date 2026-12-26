@@ -3,3 +3,4 @@
 #import "CCBitmapWriter.h"
 #import "krw.h"
 #import "target_profile.h"
+#import "FacetKRWFile.h"
