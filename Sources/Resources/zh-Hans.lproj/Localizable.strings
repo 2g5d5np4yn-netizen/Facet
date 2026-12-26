@@ -1089,3 +1089,12 @@
 "Current size" = "当前大小";
 "② Import a font, ③ tap Replace" = "② 导入字体，③ 点「替换」";
 "Imported fonts are stored in the app's Documents folder. Tap Replace to write the selected one over the target system font; the change is live immediately and reverts on reboot." = "导入的字体保存在 App 的 Documents 里。点「替换」会把它覆写到上面选中的系统字体，立即生效，重启后还原。";
+"Block update servers (hosts)" = "屏蔽更新服务器（hosts）";
+"Blocked" = "已屏蔽";
+"Off" = "未屏蔽";
+"Block OTA servers now" = "立即屏蔽更新服务器";
+"Remove server block" = "解除屏蔽";
+"DNS block (effective immediately)" = "DNS 屏蔽（立即生效）";
+"Points Apple's update, firmware-download and recovery domains at 0.0.0.0 in /etc/hosts. Software Update then reports it cannot check for updates. Survives reboot; remove the block before updating via iTunes/Finder is not needed for USB restores." = "把 Apple 的更新目录、固件下载和恢复域名在 /etc/hosts 里指向 0.0.0.0，软件更新会提示无法检查更新。重启不丢；用电脑刷机不受影响。";
+"Disable OTA daemons (takes effect after reboot)" = "禁用 OTA 守护进程（重启后生效）";
+"Writes the OTA daemon entries into launchd's disabled.plist. launchd keeps its own copy in memory and may rewrite the file before a reboot, so use the DNS block for an immediate effect and this for the daemon-level disable after reboot." = "把 OTA 守护进程写进 launchd 的 disabled.plist。launchd 内存里有自己的副本，重启前可能把文件覆盖回去，所以立即生效用 DNS 屏蔽，这个用于重启后的进程级禁用。";

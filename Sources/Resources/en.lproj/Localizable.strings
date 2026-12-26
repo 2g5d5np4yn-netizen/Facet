@@ -1087,3 +1087,12 @@
 "Current size" = "Current size";
 "② Import a font, ③ tap Replace" = "② Import a font, ③ tap Replace";
 "Imported fonts are stored in the app's Documents folder. Tap Replace to write the selected one over the target system font; the change is live immediately and reverts on reboot." = "Imported fonts are stored in the app's Documents folder. Tap Replace to write the selected one over the target system font; the change is live immediately and reverts on reboot.";
+"Block update servers (hosts)" = "Block update servers (hosts)";
+"Blocked" = "Blocked";
+"Off" = "Off";
+"Block OTA servers now" = "Block OTA servers now";
+"Remove server block" = "Remove server block";
+"DNS block (effective immediately)" = "DNS block (effective immediately)";
+"Points Apple's update, firmware-download and recovery domains at 0.0.0.0 in /etc/hosts. Software Update then reports it cannot check for updates. Survives reboot; remove the block before updating via iTunes/Finder is not needed for USB restores." = "Points Apple's update, firmware-download and recovery domains at 0.0.0.0 in /etc/hosts. Software Update then reports it cannot check for updates. Survives reboot; remove the block before updating via iTunes/Finder is not needed for USB restores.";
+"Disable OTA daemons (takes effect after reboot)" = "Disable OTA daemons (takes effect after reboot)";
+"Writes the OTA daemon entries into launchd's disabled.plist. launchd keeps its own copy in memory and may rewrite the file before a reboot, so use the DNS block for an immediate effect and this for the daemon-level disable after reboot." = "Writes the OTA daemon entries into launchd's disabled.plist. launchd keeps its own copy in memory and may rewrite the file before a reboot, so use the DNS block for an immediate effect and this for the daemon-level disable after reboot.";

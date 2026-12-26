@@ -19,6 +19,8 @@ final class KRWFileSelfTest {
     private var fgMode = false
     private var managerMode = false
     private var readCarMode = false
+    private var growMode = false
+    private var otaMode = false
     private var sysMode = false
     private var managerWriteStarted = false
     private let queue = DispatchQueue(label: "com.huami.facet.krwfile.selftest")
@@ -33,11 +35,15 @@ final class KRWFileSelfTest {
         let fg = arguments.contains("--krw-fg-selftest")
         let manager = arguments.contains("--krw-manager-selftest")
         let readCar = arguments.contains("--krw-readcar-selftest")
+        let grow = arguments.contains("--krw-grow-selftest")
+        let ota = arguments.contains("--krw-ota-selftest")
         let sys = arguments.contains("--krw-sys-selftest")
         let sandboxMode = arguments.contains("--krw-sandbox-selftest") || fg || sys
-        guard fileMode || sandboxMode || manager || readCar else {
+        guard fileMode || sandboxMode || manager || readCar || grow || ota else {
             return
         }
+        self.growMode = grow
+        self.otaMode = ota
         self.readCarMode = readCar
         self.sandboxMode = sandboxMode
         self.fgMode = fg
@@ -58,6 +64,14 @@ final class KRWFileSelfTest {
         }
         if readCarMode {
             startReadCarTest()
+            return
+        }
+        if growMode {
+            startGrowTest()
+            return
+        }
+        if otaMode {
+            startActivationProbe { probe in probe.otaProbe() }
             return
         }
         append("Terminus init requested")
@@ -301,6 +315,94 @@ final class KRWFileSelfTest {
             }
             .store(in: &cancellables)
         KRWAccessManager.shared.activate()
+    }
+
+    private func startActivationProbe(_ body: @escaping (KRWFileSelfTest) -> Void) {
+        KRWAccessManager.shared.$state
+            .receive(on: RunLoop.main)
+            .sink { [weak self] state in
+                guard let self else { return }
+                if state == .sandboxEscaped, !self.managerWriteStarted {
+                    self.managerWriteStarted = true
+                    self.queue.async { body(self) }
+                } else if case .failed = state {
+                    self.finish("activation failed", controller: TerminusController.shared)
+                }
+            }
+            .store(in: &cancellables)
+        KRWAccessManager.shared.activate()
+    }
+
+    /// Does an edit of launchd's disabled.plist land, and does it survive?
+    private func otaProbe() {
+        let registry = ToolBackendRegistry.shared
+        let path = SystemOTATool.disabledPlistPath
+        var lines: [String] = []
+        let wfd = open(path, O_WRONLY)
+        lines.append("openW=\(wfd >= 0 ? "ok" : "errno \(errno)")")
+        if wfd >= 0 { close(wfd) }
+        guard let original = registry.readFile(at: path),
+              var plist = try? PropertyListSerialization.propertyList(from: original, options: [], format: nil) as? [String: Any],
+              let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0) else {
+            self.append("ota: read failed"); self.finish(lines.joined(separator: " | "), controller: TerminusController.shared); return
+        }
+        let key = "com.huami.facet.probe"
+        plist[key] = true
+        guard let modified = try? PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0) else { return }
+        let r = registry.stageOrWrite(data: modified, targetPath: path, label: "probe")
+        lines.append("write=\(r.ok) \(r.message)")
+        for delay in [1, 3, 8, 20] {
+            sleep(UInt32(delay))
+            let now = registry.readFile(at: path) ?? Data()
+            let parsed = (try? PropertyListSerialization.propertyList(from: now, options: [], format: nil)) as? [String: Any]
+            lines.append("t+\(delay)s probe=\(parsed?[key] as? Bool ?? false) size=\(now.count)")
+        }
+        let restore = registry.stageOrWrite(data: original, targetPath: path, label: "restore")
+        lines.append("restore=\(restore.ok)")
+        self.finish(lines.joined(separator: " | "), controller: TerminusController.shared)
+    }
+
+    /// Can a sealed-volume file be extended through an unlocked descriptor,
+    /// and shrunk back again? Uses a font nothing renders.
+    private func startGrowTest() {
+        KRWAccessManager.shared.$state
+            .receive(on: RunLoop.main)
+            .sink { [weak self] state in
+                guard let self else { return }
+                if state == .sandboxEscaped, !self.managerWriteStarted {
+                    self.managerWriteStarted = true
+                    self.growTest()
+                } else if case .failed = state {
+                    self.finish("activation failed", controller: TerminusController.shared)
+                }
+            }
+            .store(in: &cancellables)
+        KRWAccessManager.shared.activate()
+    }
+
+    private func growTest() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let path = "/System/Library/Fonts/Core/SFUIMono.ttf"
+            let (handle, err) = KRWUnlockedDescriptor.open(path, system: true)
+            guard let handle else {
+                self.finish("grow open failed: \(err ?? "")", controller: TerminusController.shared); return
+            }
+            var lines: [String] = []
+            let fd = handle.fd
+            var st = stat(); fstat(fd, &st)
+            let size = Int(st.st_size)
+            lines.append("size=\(size)")
+            var byte: UInt8 = 0x42
+            let w = pwrite(fd, &byte, 1, off_t(Int64(size + 1)))
+            fstat(fd, &st)
+            lines.append("pwrite@size+1=\(w) errno=\(w < 0 ? errno : 0) newSize=\(st.st_size)")
+            let t = ftruncate(fd, off_t(Int64(size)))
+            fstat(fd, &st)
+            lines.append("ftruncateBack=\(t) errno=\(t != 0 ? errno : 0) newSize=\(st.st_size)")
+            handle.closeAll()
+            self.finish(lines.joined(separator: " | "), controller: TerminusController.shared)
+        }
     }
 
     private func startManagerTest() {
