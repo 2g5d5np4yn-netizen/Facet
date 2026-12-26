@@ -15,22 +15,22 @@ struct OTADaemonInfo: Identifiable {
 
 struct SystemOTATool: View {
     static let disabledPlistPath = "/private/var/db/com.apple.xpc.launchd/disabled.plist"
-    static let hostsPath = "/etc/hosts"
-    static let hostsBegin = "# facet-ota-block begin"
-    static let hostsEnd = "# facet-ota-block end"
-    /// Apple update catalogue, firmware download and recovery domains
-    /// (github.com/563617356/bolockota). Resolving them to 0.0.0.0 makes the
-    /// device fail every update check; effective immediately, survives reboot.
-    static let blockedDomains = [
-        "gdmf.apple.com", "gdmf-ados.apple.com", "mesu.apple.com", "gsra.apple.com",
-        "xp.apple.com", "updates.cdn-apple.com", "updates-http.cdn-apple.com",
-        "appldnld.apple.com", "secure-appldnld.apple.com", "swcdn.apple.com",
-        "swscan.apple.com", "swdist.apple.com", "swdownload.apple.com", "skl.apple.com",
-        "oscdn.apple.com", "osrecovery.apple.com", "wkms-public.apple.com", "gg.apple.com",
-        "gs.apple.com", "ig.apple.com", "configuration.apple.com", "gnf-mdn.apple.com",
-        "gnf-mr.apple.com", "swpost.apple.com",
+    /// Block-OTA (github.com/RichardTMiles/Block-OTA): point the MobileAsset
+    /// catalogue for SoftwareUpdate / RecoveryOS at the tvOS seed catalogue
+    /// and forbid OS version changes. Lives in the mobile user's managed
+    /// preferences on the data volume, so it survives reboot and needs no
+    /// system-volume write.
+    static let managedPrefsDirectory = "/private/var/mobile/Managed Preferences/mobile"
+    static let mobileAssetPath = managedPrefsDirectory + "/com.apple.MobileAsset.plist"
+    static let mobileAssetPayload: [String: Any] = [
+        "MobileAssetAssetAudience": "0e718292-408a-463d-bcc5-8ffc4bdeaabf",
+        "MobileAssetServerURL-com.apple.MobileAsset.MobileSoftwareUpdate.UpdateBrain": "https://mesu.apple.com/assets/tvOS17DeveloperSeed",
+        "MobileAssetServerURL-com.apple.MobileAsset.RecoveryOSUpdate": "https://mesu.apple.com/assets/tvOS17DeveloperSeed",
+        "MobileAssetServerURL-com.apple.MobileAsset.RecoveryOSUpdateBrain": "https://mesu.apple.com/assets/tvOS17DeveloperSeed",
+        "MobileAssetServerURL-com.apple.MobileAsset.SoftwareUpdate": "https://mesu.apple.com/assets/tvOS17DeveloperSeed",
+        "MobileAssetSUAllowOSVersionChange": false,
+        "MobileAssetSUAllowSameVersionFullReplacement": false,
     ]
-
     private static let defaultDaemons: [OTADaemonInfo] = [
         OTADaemonInfo(id: "com.apple.mobile.softwareupdated", label: "com.apple.mobile.softwareupdated", subtitle: "Software Update Daemon", isDisabled: nil),
         OTADaemonInfo(id: "com.apple.OTATaskingAgent", label: "com.apple.OTATaskingAgent", subtitle: "OTA Tasking Agent", isDisabled: nil),
@@ -44,7 +44,7 @@ struct SystemOTATool: View {
     @State private var isApplying = false
     @State private var statusMessage: String?
     @State private var stagedURL: URL?
-    @State private var hostsBlocked: Bool?
+    @State private var assetBlocked: Bool?
 
     private var summaryStatus: (text: String, color: Color) {
         let states = daemons.compactMap(\.isDisabled)
@@ -78,26 +78,27 @@ struct SystemOTATool: View {
             Section {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(L("Block update servers (hosts)"))
+                        Text(L("Redirect update catalogue (MobileAsset)"))
                             .font(.body.weight(.medium))
-                        Text(Self.hostsPath)
+                        Text(Self.mobileAssetPath)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
                     Spacer()
-                    Text(hostsBlocked == nil ? L("Unknown") : (hostsBlocked! ? L("Blocked") : L("Off")))
+                    Text(assetBlocked == nil ? L("Unknown") : (assetBlocked! ? L("Blocked") : L("Off")))
                         .font(.subheadline)
-                        .foregroundStyle(hostsBlocked == true ? .orange : .secondary)
+                        .foregroundStyle(assetBlocked == true ? .orange : .secondary)
                 }
                 Button {
-                    applyHostsBlock(true)
+                    applyMobileAssetBlock(true)
                 } label: {
-                    Label(L("Block OTA servers now"), systemImage: "network.badge.shield.half.filled")
+                    Label(L("Block OTA via update catalogue"), systemImage: "network.badge.shield.half.filled")
                 }
                 Button {
-                    applyHostsBlock(false)
+                    applyMobileAssetBlock(false)
                 } label: {
-                    Label(L("Remove server block"), systemImage: "network")
+                    Label(L("Remove catalogue block"), systemImage: "network")
                 }
                 if isApplying || krwAccess.busy {
                     HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
@@ -108,9 +109,9 @@ struct SystemOTATool: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text(L("DNS block (effective immediately)"))
+                Text(L("Update catalogue block (survives reboot)"))
             } footer: {
-                Text(L("Points Apple's update, firmware-download and recovery domains at 0.0.0.0 in /etc/hosts. Software Update then reports it cannot check for updates. Survives reboot; remove the block before updating via iTunes/Finder is not needed for USB restores."))
+                Text(L("Writes a managed preference that points Software Update at the tvOS asset catalogue, so no iOS update is ever offered. Restart the device (or refresh SpringBoard) after applying."))
             }
 
             Section {
@@ -129,7 +130,7 @@ struct SystemOTATool: View {
             } header: {
                 Text(L("Disable OTA daemons (takes effect after reboot)"))
             } footer: {
-                Text(L("Writes the OTA daemon entries into launchd's disabled.plist. launchd keeps its own copy in memory and may rewrite the file before a reboot, so use the DNS block for an immediate effect and this for the daemon-level disable after reboot."))
+                Text(L("Writes the OTA daemon entries into launchd's disabled.plist and verifies them by reading the file back. launchd loads the file at boot, so reboot once to apply; the daemons stay disabled afterwards."))
             }
 
             Section(L("OTA Update Daemons")) {
@@ -176,11 +177,10 @@ struct SystemOTATool: View {
     }
 
     private func reloadFromSystem() {
-        if let hosts = registry.readFile(at: Self.hostsPath),
-           let text = String(data: hosts, encoding: .utf8) {
-            hostsBlocked = text.contains(Self.hostsBegin) && text.contains("mesu.apple.com")
+        if FileManager.default.fileExists(atPath: Self.mobileAssetPath) {
+            assetBlocked = true
         } else {
-            hostsBlocked = nil
+            assetBlocked = (try? FileManager.default.contentsOfDirectory(atPath: Self.managedPrefsDirectory)) != nil ? false : nil
         }
         guard let data = registry.readFile(at: Self.disabledPlistPath),
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
@@ -191,31 +191,52 @@ struct SystemOTATool: View {
         }
     }
 
-    private func applyHostsBlock(_ block: Bool) {
-        var text = (registry.readFile(at: Self.hostsPath)).flatMap { String(data: $0, encoding: .utf8) }
-            ?? "127.0.0.1 localhost\n255.255.255.255 broadcasthost\n::1 localhost\n"
-        // Remove any previous block first so the operation is idempotent.
-        if let start = text.range(of: Self.hostsBegin),
-           let end = text.range(of: Self.hostsEnd, range: start.upperBound..<text.endIndex) {
-            text.removeSubrange(start.lowerBound..<end.upperBound)
+    private func applyMobileAssetBlock(_ block: Bool) {
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: Self.mobileAssetPayload, format: .binary, options: 0) else {
+            statusMessage = L("Failed to serialize preference")
+            return
         }
-        if block {
-            var block = "\n" + Self.hostsBegin + "\n"
-            for domain in Self.blockedDomains {
-                block += "0.0.0.0 \(domain)\n"
-            }
-            block += Self.hostsEnd + "\n"
-            text += block
-        }
-        guard let data = text.data(using: .utf8) else { return }
         isApplying = true
         statusMessage = nil
-        registry.stageOrWriteAsync(data: data, targetPath: Self.hostsPath,
-                                   label: block ? "ota-hosts-block" : "ota-hosts-restore") { result in
+        let completion: @MainActor (ToolOperationResult) -> Void = { result in
             isApplying = false
             statusMessage = result.message
+            // Make the preference daemons drop their caches so the change is
+            // picked up without a full reboot where possible.
+            _ = Self.runCommand("/usr/bin/killall", ["cfprefsd"])
+            _ = Self.runCommand("/usr/bin/killall", ["mobileassetd"])
             reloadFromSystem()
         }
+        if block {
+            // Mobile-owned directory on the data volume: plain write, the
+            // KRW backend only steps in if the directory is not ours.
+            let dir = Self.managedPrefsDirectory
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            if (try? data.write(to: URL(fileURLWithPath: Self.mobileAssetPath), options: .atomic)) != nil {
+                completion(ToolOperationResult(ok: true, message: Self.mobileAssetPath + ": \(data.count) bytes"))
+            } else {
+                registry.stageOrWriteAsync(data: data, targetPath: Self.mobileAssetPath, label: "ota-mobileasset", completion: completion)
+            }
+        } else {
+            do {
+                try FileManager.default.removeItem(atPath: Self.mobileAssetPath)
+                completion(ToolOperationResult(ok: true, message: L("Removed")))
+            } catch {
+                completion(ToolOperationResult(ok: false, message: error.localizedDescription))
+            }
+        }
+    }
+
+    @discardableResult
+    private static func runCommand(_ path: String, _ args: [String]) -> Int32 {
+        var pid: pid_t = 0
+        let argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
+        defer { argv.forEach { free($0) } }
+        let rc = posix_spawn(&pid, path, nil, nil, argv, nil)
+        if rc != 0 { return Int32(rc) }
+        var status: Int32 = 0
+        waitpid(pid, &status, 0)
+        return status
     }
 
     private func applyOTADisabled(_ disabled: Bool) {
