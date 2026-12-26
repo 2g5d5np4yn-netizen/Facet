@@ -10,10 +10,16 @@ Facet incorporates ideas, protocols, or code adapted from the following open-sou
   - https://github.com/LinkPass888/AirBeep
 - **Nugget / GoldenNugget** — `leminlimez` / `GoldensHQ`, status bar override structure and preference key references.
   - https://github.com/leminlimez/Nugget
+- **Terminus** — `Revealer-team` (0xjohnny, ecc521, forcequit, htrowii, weezerOSINT), vendored at commit `b5756377e387df3cd8c91cf848fa032ff838de3f`, licensed under **GPL-3.0**.
+  - https://github.com/Revealer-team/Terminus
+  - Bundled dependencies: **libgrabkernel2** by Alfie CG (MIT), **partial** by dhinakg (MIT), **XPF** by opa334, **Dopamine** by opa334, **libkrw** by Siguza.
+  - The vendored copy and its local changes are documented in [`Sources/Terminus/VENDORED.md`](Sources/Terminus/VENDORED.md).
 
 ## ZIPFoundation
 
 [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) is used to read keypad theme archives.
+The release `0.9.21` source is vendored under `Sources/Vendor/ZIPFoundation` so the
+arm64e device build can compile it as part of the app target.
 
 MIT License
 

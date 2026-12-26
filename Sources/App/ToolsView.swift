@@ -82,6 +82,16 @@ struct ToolsView: View {
 
     var body: some View {
         List {
+            Section("KRW") {
+                NavigationLink {
+                    KernelConsole()
+                } label: {
+                    ToolRow(icon: "terminal",
+                            title: L("Kernel console"),
+                            detail: L("Terminus kernel read/write, KASLR status and events"))
+                }
+            }
+
             Section(L("Wallet")) {
                 NavigationLink {
                     WalletCardTool()

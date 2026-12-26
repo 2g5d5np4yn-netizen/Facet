@@ -2,7 +2,6 @@
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
-import ZIPFoundation
 
 struct LockScreenDesign: Codable, Equatable {
     // Legacy saved records may contain additional fields. Codable ignores them;
