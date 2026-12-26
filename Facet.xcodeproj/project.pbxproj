@@ -136,6 +136,7 @@
 		FC00280B7C1164BB3FBD555B /* SpringBoardTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = D624DD5F6D8E7691A16B7DEC /* SpringBoardTool.swift */; };
 		FF0F13FDCA600EF224BACD5A /* IconBatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F21A8FED7F6C6299191096A3 /* IconBatchView.swift */; };
 		FF55393C4C25CAF4390370B6 /* IconLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF5C3BD88B2A762E11571EA2 /* IconLayout.swift */; };
+		0A1B2C3D4E5F60718293A4B6 /* PingFangUI-names.json in Resources */ = {isa = PBXBuildFile; fileRef = 0A1B2C3D4E5F60718293A4B5 /* PingFangUI-names.json */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -314,6 +315,7 @@
 		FC8061A3EEDBA130D639BE33 /* zero_h18_template.hwx */ = {isa = PBXFileReference; path = zero_h18_template.hwx; sourceTree = "<group>"; };
 		FD64E5DA07FA84543F797548 /* Hotd0gShim.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Hotd0gShim.h; sourceTree = "<group>"; };
 		FEC2057C991CB98B0D90EFBF /* LiquidGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquidGlass.swift; sourceTree = "<group>"; };
+		0A1B2C3D4E5F60718293A4B5 /* PingFangUI-names.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "PingFangUI-names.json"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -594,6 +596,7 @@
 			isa = PBXGroup;
 			children = (
 				CAB785DBAE412605D3DB9499 /* Localizable.strings */,
+				0A1B2C3D4E5F60718293A4B5 /* PingFangUI-names.json */,
 				60A28DF1D2024D0D830A1762 /* SilentTones */,
 			);
 			path = Resources;
@@ -758,6 +761,7 @@
 				7A532CE47876D0CD76B49033 /* zero_h12_template.hwx in Resources */,
 				14B1C0241F65295E8812C1A5 /* zero_h18_template.hwx in Resources */,
 				CA1C2CF23705B003B12BA934 /* zero_template.hwx in Resources */,
+				0A1B2C3D4E5F60718293A4B6 /* PingFangUI-names.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

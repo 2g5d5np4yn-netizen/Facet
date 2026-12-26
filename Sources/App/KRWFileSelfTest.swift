@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import Combine
+import CoreText
 import Darwin
 import Foundation
 import UIKit
@@ -22,6 +23,9 @@ final class KRWFileSelfTest {
     private var growMode = false
     private var otaMode = false
     private var fontProbeMode = false
+    private var fontDiagMode = false
+    private var fontApplyMode = false
+    private var fontDaemonMode = false
     private var sysMode = false
     private var managerWriteStarted = false
     private let queue = DispatchQueue(label: "com.huami.facet.krwfile.selftest")
@@ -32,6 +36,62 @@ final class KRWFileSelfTest {
 
     func startIfRequested() {
         let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--direct-metrics") {
+            var lines: [String] = []
+            let uf = UIFont.systemFont(ofSize: 17)
+            lines.append("UIFont name=\(uf.fontName) family=\(uf.familyName) asc=\(uf.ascender) desc=\(uf.descender) lead=\(uf.leading) lineHeight=\(uf.lineHeight)")
+            func report(_ label: String, _ font: CTFont) {
+                let chars = Array("ABCabc123中文".utf16)
+                var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+                let ok = CTFontGetGlyphsForCharacters(font, chars, &glyphs, chars.count)
+                var adv = [CGSize](repeating: .zero, count: chars.count)
+                _ = CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &adv, chars.count)
+                lines.append("\(label) ps=\(CTFontCopyPostScriptName(font) as String) ok=\(ok) asc=\(CTFontGetAscent(font)) desc=\(CTFontGetDescent(font)) adv=\(adv.map { String(format: "%.1f", $0.width) }.joined(separator: ","))")
+            }
+            if let f = CTFontCreateUIFontForLanguage(.system, 17, nil) { report("ui-en", f) }
+            if let f = CTFontCreateUIFontForLanguage(.system, 17, "zh-Hans" as CFString) { report("ui-zh", f) }
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let rawURL = docs.appendingPathComponent("CustomFonts/raw-pinyin.ttf")
+            let rawDescs = (CTFontManagerCreateFontDescriptorsFromURL(rawURL as CFURL) as? [CTFontDescriptor]) ?? []
+            lines.append("descs raw-pinyin=\(rawDescs.count)")
+            if let d = rawDescs.first { report("rawdesc", CTFontCreateWithFontDescriptor(d, 17, nil)) }
+            if let data = try? Data(contentsOf: rawURL) {
+                let off = SystemFontPorter.firstFaceOffset(data)
+                if let m = SystemFontPorter.verticalMetrics(data, sfntOffset: off) {
+                    lines.append("file raw-pinyin bytes=\(data.count) upm=\(m.unitsPerEm) hhea=\(m.ascent)/\(m.descent)")
+                }
+            }
+            for path in ["/System/Library/Fonts/Core/SFUI.ttf",
+                         "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc"] {
+                let ds = (CTFontManagerCreateFontDescriptorsFromURL(URL(fileURLWithPath: path) as CFURL) as? [CTFontDescriptor]) ?? []
+                lines.append("descs \((path as NSString).lastPathComponent)=\(ds.count)")
+                if let d = ds.first { report("desc", CTFontCreateWithFontDescriptor(d, 17, nil)) }
+                if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+                    let off = SystemFontPorter.firstFaceOffset(data)
+                    if let m = SystemFontPorter.verticalMetrics(data, sfntOffset: off) {
+                        lines.append("file \((path as NSString).lastPathComponent) bytes=\(data.count) upm=\(m.unitsPerEm) hhea=\(m.ascent)/\(m.descent)")
+                    }
+                } else { lines.append("file read blocked \((path as NSString).lastPathComponent)") }
+            }
+            let msg = lines.joined(separator: "\n")
+            try? msg.write(to: docs.appendingPathComponent("direct-metrics.log"), atomically: true, encoding: .utf8)
+            return
+        }
+        if arguments.contains("--direct-kill") {
+            let raw = ProcessInfo.processInfo.environment["FACET_KILL_PIDS"] ?? ""
+            let pids = raw.split(separator: ",").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
+            var lines: [String] = ["env=\(raw)", "pids=\(pids)"]
+            for pid in pids {
+                errno = 0
+                let rc = kill(pid, SIGTERM)
+                lines.append("kill \(pid) rc=\(rc) errno=\(errno)")
+            }
+            let msg = lines.joined(separator: "\n")
+            NSLog("[Facet] directkill %@", msg)
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            try? msg.write(to: docs.appendingPathComponent("direct-kill.log"), atomically: true, encoding: .utf8)
+            return
+        }
         let fileMode = arguments.contains("--krw-file-selftest")
         let fg = arguments.contains("--krw-fg-selftest")
         let manager = arguments.contains("--krw-manager-selftest")
@@ -39,12 +99,18 @@ final class KRWFileSelfTest {
         let grow = arguments.contains("--krw-grow-selftest")
         let ota = arguments.contains("--krw-ota-selftest")
         let fontProbe = arguments.contains("--krw-fontprobe-selftest")
+        let fontDiag = arguments.contains("--krw-fontdiag-selftest")
+        let fontApply = arguments.contains("--krw-fontapply-selftest")
+        let fontDaemon = arguments.contains("--krw-fontdaemon-selftest")
         let sys = arguments.contains("--krw-sys-selftest")
         let sandboxMode = arguments.contains("--krw-sandbox-selftest") || fg || sys
-        guard fileMode || sandboxMode || manager || readCar || grow || ota || fontProbe else {
+        guard fileMode || sandboxMode || manager || readCar || grow || ota || fontProbe || fontDiag || fontApply || fontDaemon else {
             return
         }
         self.fontProbeMode = fontProbe
+        self.fontDiagMode = fontDiag
+        self.fontApplyMode = fontApply
+        self.fontDaemonMode = fontDaemon
         self.growMode = grow
         self.otaMode = ota
         self.readCarMode = readCar
@@ -79,6 +145,18 @@ final class KRWFileSelfTest {
         }
         if fontProbeMode {
             startActivationProbe { probe in probe.fontProbe() }
+            return
+        }
+        if fontDiagMode {
+            startActivationProbe { probe in probe.fontDiag() }
+            return
+        }
+        if fontApplyMode {
+            startActivationProbe { probe in probe.fontApply() }
+            return
+        }
+        if fontDaemonMode {
+            startActivationProbe { probe in probe.fontDaemonKill() }
             return
         }
         append("Terminus init requested")
@@ -367,6 +445,191 @@ final class KRWFileSelfTest {
             append("t+\(delay)s head=\(head.map { String(format: "%02x", $0) }.joined()) matches=\(head.starts(with: magic))")
         }
         self.finish("fontprobe done", controller: TerminusController.shared)
+    }
+
+    private func fontDaemonKill() {
+        let raw = ProcessInfo.processInfo.environment["FACET_KILL_PIDS"] ?? ""
+        let pids = raw.split(separator: ",").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
+        append("fontdaemon kill list env=\(raw) parsed=\(pids)")
+        for pid in pids {
+            let rc = kill(pid, SIGTERM)
+            append("fontdaemon kill \(pid) rc=\(rc) errno=\(errno)")
+        }
+        usleep(2_000_000)
+        let check = ProcessInfo.processInfo.environment["FACET_FONTDIAG_AFTER"] == "1"
+        if check {
+            self.fontDiag()
+            return
+        }
+        self.finish("fontdaemon done", controller: TerminusController.shared)
+    }
+
+    private func fontApply() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let folder = docs.appendingPathComponent("CustomFonts", isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        guard let fontURL = files.first(where: { $0.lastPathComponent.contains("拼音") })
+                ?? files.first(where: { ["ttf", "ttc", "otf"].contains($0.pathExtension.lowercased()) }) else {
+            self.finish("fontapply: no font", controller: TerminusController.shared); return
+        }
+        guard let raw = try? Data(contentsOf: fontURL) else {
+            self.finish("fontapply: unreadable", controller: TerminusController.shared); return
+        }
+        append("fontapply source=\(fontURL.lastPathComponent) bytes=\(raw.count)")
+        let sourceUPM = Double(SystemFontPorter.verticalMetrics(raw, sfntOffset: SystemFontPorter.firstFaceOffset(raw))?.unitsPerEm ?? 0)
+        for t in [SystemFontTarget.regular, SystemFontTarget.chinese] {
+            let boxAscent = sourceUPM > 0 ? t.cachedAscent * sourceUPM / t.originalUPM : 0
+            let boxDescent = sourceUPM > 0 ? t.cachedDescent * sourceUPM / t.originalUPM : 0
+            var ported: Data?
+            if t == .chinese {
+                ported = SystemFontPorter.pingFangCollection(
+                    from: raw, advanceScale: sourceUPM > 0 ? t.originalUPM / sourceUPM : 1,
+                    reflowBox: (boxAscent, boxDescent))
+            } else if var p = SystemFontPorter.port(raw, options: t.portOptions(for: raw)) {
+                if let laid = SystemFontPorter.layoutPinyinFace(p, boxAscent: boxAscent, boxDescent: boxDescent) { p = laid }
+                if sourceUPM > 0 { _ = SystemFontPorter.scaleAdvances(&p, factor: t.originalUPM / sourceUPM) }
+                ported = p
+            } else { ported = nil }
+            guard let ported else {
+                append("fontapply \(t.rawValue): port failed"); continue
+            }
+            let result = KRWSystemToolBackend.writeDirectly(ported, to: t.systemPath)
+            append("fontapply \(t.rawValue) ported=\(ported.count) ok=\(result.ok) msg=\(result.message)")
+        }
+        append("fontapply requesting NeoSpring respring")
+        DispatchQueue.main.async { RespringBridge.request() }
+        usleep(1_500_000)
+        self.finish("fontapply done", controller: TerminusController.shared)
+    }
+
+    private func fontDiag() {
+        let paths = ["/System/Library/Fonts/Core/SFUI.ttf",
+                     "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc"]
+        for path in paths {
+            let data = try? Data(contentsOf: URL(fileURLWithPath: path))
+            var maybeCov = "none"
+            if let data, let cov = SystemFontPorter.coverage(data) {
+                maybeCov = "latinMissing=\(cov.latinMissing.count) cjkSampleMissing=\(cov.cjkSampleMissing)"
+            }
+            var metricText = "none"
+            if let data {
+                let off = SystemFontPorter.firstFaceOffset(data)
+                if let m = SystemFontPorter.verticalMetrics(data, sfntOffset: off) {
+                    metricText = "upm=\(m.unitsPerEm) hhea=\(m.ascent)/\(m.descent)/\(m.lineGap)"
+                }
+            }
+            append("diag file \(path) bytes=\(data?.count ?? -1) magic=\(data.map { fntMagic($0) } ?? "?") \(maybeCov) \(metricText)")
+            let descs = (CTFontManagerCreateFontDescriptorsFromURL(URL(fileURLWithPath: path) as CFURL) as? [CTFontDescriptor]) ?? []
+            append("diag descriptors \(descs.count)")
+            for (i, d) in descs.prefix(10).enumerated() {
+                let ps = CTFontDescriptorCopyAttribute(d, kCTFontNameAttribute) as? String ?? "?"
+                let fam = CTFontDescriptorCopyAttribute(d, kCTFontFamilyNameAttribute) as? String ?? "?"
+                append("diag face \(i) ps=\(ps) family=\(fam)")
+            }
+        }
+        for name in [".SFUI-Regular", ".SFUI-Semibold", ".PingFangSC-Regular", ".PingFangSC-Semibold", "PingFangSC-Regular"] {
+            let font = CTFontCreateWithName(name as CFString, 17, nil)
+            let ps = CTFontCopyPostScriptName(font) as String
+            let chars = Array("ABCabc123中文".utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+            let ok = CTFontGetGlyphsForCharacters(font, chars, &glyphs, chars.count)
+            var advances = [CGSize](repeating: .zero, count: chars.count)
+            _ = CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, chars.count)
+            let list = zip(chars, advances).map { String(format: "%@:%.1f", String(UnicodeScalar($0.0)!), $0.1.width) }.joined(separator: ",")
+            append("diag ctfont request=\(name) resolved=\(ps) ok=\(ok) adv=\(list)")
+        }
+        func describe(_ label: String, _ font: CTFont) {
+            let ps = CTFontCopyPostScriptName(font) as String
+            let fam = CTFontCopyFamilyName(font) as String
+            let chars = Array("ABCabc123中文".utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+            let ok = CTFontGetGlyphsForCharacters(font, chars, &glyphs, chars.count)
+            var adv = [CGSize](repeating: .zero, count: chars.count)
+            _ = CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &adv, chars.count)
+            let list = adv.map { String(format: "%.1f", $0.width) }.joined(separator: ",")
+            append("diag \(label) ps=\(ps) family=\(fam) ok=\(ok) asc=\(CTFontGetAscent(font)) desc=\(CTFontGetDescent(font)) adv=\(list)")
+        }
+        if let f = CTFontCreateUIFontForLanguage(.system, 17, nil) { describe("ui-type-en", f) }
+        if let f = CTFontCreateUIFontForLanguage(.system, 17, "zh-Hans" as CFString) { describe("ui-type-zh", f) }
+        for path in ["/System/Library/Fonts/Core/SFUI.ttf",
+                     "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc"] {
+            let ds = (CTFontManagerCreateFontDescriptorsFromURL(URL(fileURLWithPath: path) as CFURL) as? [CTFontDescriptor]) ?? []
+            if let d = ds.first { describe("descriptor \((path as NSString).lastPathComponent)", CTFontCreateWithFontDescriptor(d, 17, nil)) }
+        }
+        let uf = UIFont.systemFont(ofSize: 17)
+        append("diag UIFont name=\(uf.fontName) family=\(uf.familyName) asc=\(uf.ascender) desc=\(uf.descender) lead=\(uf.leading) lineHeight=\(uf.lineHeight)")
+        let dirs = ["/private/var/root/Library/Caches", "/private/var/root/Library",
+                    "/private/var/root/Library/Preferences", "/private/var/mobile/Library/Caches",
+                    "/private/var/mobile/Library/Preferences", "/private/var/db",
+                    "/private/var/mobile/Library/Fonts", "/private/var/run"]
+        for dir in dirs {
+            if let names = try? FileManager.default.contentsOfDirectory(atPath: dir) {
+                let hits = names.filter { $0.lowercased().contains("font") || $0.lowercased().contains("gsfont") || $0.contains("CoreText") || $0.contains("Text") }
+                append("diag ls \(dir): \(hits.prefix(20)) total=\(names.count)")
+            } else {
+                append("diag ls \(dir): unreadable")
+            }
+        }
+        for p in ["/private/var/root/Library/Caches/GSFontCache.plist",
+                  "/private/var/root/Library/Caches/com.apple.FontRegistry/GSFontCache.plist",
+                  "/private/var/mobile/Library/Caches/GSFontCache.plist",
+                  "/private/var/mobile/Library/Caches/com.apple.FontRegistry/GSFontCache.plist",
+                  "/private/var/db/GSFontCache.plist"] {
+            var st = stat()
+            append("diag stat \(p): \(stat(p, &st) == 0 ? "size=\(st.st_size)" : "none")")
+        }
+        for dir in ["/System/Library/LaunchDaemons", "/System/Library/LaunchAgents"] {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+            append("diag launchd \(dir): \(names.filter { $0.lowercased().contains("font") })")
+        }
+        for p in ["/System/Library/LaunchDaemons/com.apple.fontservicesd.plist",
+                  "/System/Library/LaunchDaemons/com.apple.fontd.plist",
+                  "/System/Library/LaunchAgents/com.apple.fontservicesd.plist",
+                  "/private/var/mobile/Library/Preferences/com.apple.fontservicesd.plist"] {
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: p)),
+               let pl = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
+                append("diag plist \(p): label=\(pl["Label"] ?? "?") user=\(pl["UserName"] ?? "?") args=\(pl["ProgramArguments"] ?? "?") keys=\(pl.keys.prefix(12))")
+            } else { append("diag plist \(p): unreadable") }
+        }
+        append("diag procs: " + runningProcessList().filter { $0.1.lowercased().contains("font") || $0.1.contains("SpringBoard") || $0.1.contains("Facet") }.map { "\($0.1):\($0.0)/uid\($0.2)" }.joined(separator: " "))
+        self.finish("fontdiag done", controller: TerminusController.shared)
+    }
+
+    private func runningProcessList() -> [(pid_t, String, uid_t)] {
+        typealias ListPids = @convention(c) (UnsafeMutablePointer<pid_t>?, Int32) -> Int32
+        typealias ProcName = @convention(c) (pid_t, UnsafeMutablePointer<CChar>?, Int32) -> Int32
+        let defaultHandle = UnsafeMutableRawPointer(bitPattern: -2)
+        var handle = defaultHandle
+        var listSym = dlsym(defaultHandle, "proc_listallpids")
+        var nameSym = dlsym(defaultHandle, "proc_name")
+        if listSym == nil || nameSym == nil {
+            if let h = dlopen("/usr/lib/libproc.dylib", RTLD_NOW) {
+                handle = h
+                listSym = dlsym(h, "proc_listallpids")
+                nameSym = dlsym(h, "proc_name")
+            }
+        }
+        guard let listSym, let nameSym else {
+            append("diag libproc unavailable: \(String(cString: dlerror()))")
+            return []
+        }
+        let list = unsafeBitCast(listSym, to: ListPids.self)
+        let nameFn = unsafeBitCast(nameSym, to: ProcName.self)
+        var pids = [pid_t](repeating: 0, count: 4096)
+        let n = list(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        append("diag proc_listallpids n=\(n) errno=\(errno)")
+        guard n > 0 else { return [] }
+        var out: [(pid_t, String, uid_t)] = []
+        for pid in pids.prefix(Int(n)) where pid > 0 {
+            var buf = [CChar](repeating: 0, count: 128)
+            let r = nameFn(pid, &buf, 128)
+            if r > 0 { out.append((pid, String(cString: buf), 0)) }
+        }
+        return out
+    }
+
+    private func fntMagic(_ data: Data) -> String {
+        data.prefix(4).map { String(format: "%02x", $0) }.joined()
     }
 
     private func startActivationProbe(_ body: @escaping (KRWFileSelfTest) -> Void) {

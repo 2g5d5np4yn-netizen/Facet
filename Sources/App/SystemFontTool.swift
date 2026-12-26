@@ -47,8 +47,69 @@ enum SystemFontTarget: String, CaseIterable, Identifiable {
         }
     }
 
-    var postScriptBase: String { self == .chinese ? ".PingFangSC" : ".SFUI" }
-    var fontFamily: String { self == .chinese ? "PingFang SC" : "SF UI" }
+    /// UPM and vertical metrics the system font cache still holds for this
+    /// target (measured from the iOS 27.2.1 originals).
+    var originalUPM: Double {
+        switch self {
+        case .chinese: return 1028
+        case .emoji: return 0
+        default: return 2048
+        }
+    }
+
+    var cachedAscent: Double { self == .chinese ? 884 : 1950 }
+    var cachedDescent: Double { self == .chinese ? 144 : 494 }
+
+    var postScriptBase: String {
+        switch self {
+        case .chinese: return ".PingFangUITextSC"
+        case .mono: return ".SFUIMono"
+        case .emoji: return ".AppleColorEmoji"
+        default: return ".SFUI"
+        }
+    }
+
+    var fontFamily: String {
+        switch self {
+        case .chinese: return ".PingFang UI SC"
+        case .mono: return ".SF UI Mono"
+        case .emoji: return "Apple Color Emoji"
+        default: return ".SF UI"
+        }
+    }
+
+    /// Build the naming profile for the imported font. SFUI/Mono/Italic are
+    /// single-face system files, while PingFangUI.ttc is a collection with
+    /// hidden .PingFangSC-<weight> faces.
+    func portOptions(for source: Data) -> SystemFontPorter.PortOptions {
+        let count = SystemFontPorter.faceCount(source)
+        switch self {
+        case .regular:
+            // The real SFUI.ttf is one variable face (nameID 25 .SystemSFUI),
+            // not a collection; iOS computes label widths via that face.
+            return .init(postScriptNames: [".SFUI-Regular"], styleNames: ["Regular"],
+                         family: ".SF UI", singleFace: true, matchMetrics: false,
+                         fullName: "System Font", namePrefix: ".SystemSFUI")
+        case .italic:
+            return .init(postScriptNames: [".SFUI-RegularItalic"], styleNames: ["Regular Italic"],
+                         family: ".SF UI", singleFace: true, matchMetrics: false,
+                         fullName: "System Font Regular Italic", namePrefix: ".SystemSFUI")
+        case .mono:
+            return .init(postScriptNames: [".SFUIMono-Regular"], styleNames: ["Regular"],
+                         family: ".SF UI Mono", singleFace: true, matchMetrics: false,
+                         fullName: "System Font", namePrefix: ".SystemSFUIMono")
+        case .chinese:
+            // A single static face behaves correctly in the system UI; a
+            // collection here made UIKit compute near-zero advances on iOS 27.
+            // Missing weights fall back to this face.
+            return .init(postScriptNames: [".PingFangUITextSC-Regular"], styleNames: ["Regular"],
+                         family: ".PingFang UI SC", singleFace: true, matchMetrics: false,
+                         fullName: ".PingFang UI Text SC", namePrefix: nil)
+        case .emoji:
+            return .init(postScriptNames: [], styleNames: [], family: "Apple Color Emoji",
+                         singleFace: false, matchMetrics: false)
+        }
+    }
 }
 
 struct ImportedLocalFont: Identifiable, Codable, Equatable {
@@ -133,35 +194,18 @@ final class SystemFontCatalogStore: ObservableObject {
         }
         try fm.copyItem(at: url, to: destination)
 
-        // CoreText only picks the font up as the system font when its faces
-        // carry the SF PostScript names, so rewrite the name table on import.
-        var name = url.deletingPathExtension().lastPathComponent
-        let reference = try? Data(contentsOf: URL(fileURLWithPath: SystemFontTarget.regular.systemPath))
-        if let raw = try? Data(contentsOf: destination),
-           let ported = SystemFontPorter.portToSystemUI(raw, matching: reference) {
-            try ported.write(to: destination, options: .atomic)
-            name += " ✓"
-        }
+        // Keep the imported file untouched; it is converted per target right
+        // before each write (SFUI and PingFang need different names/metrics).
+        let name = url.deletingPathExtension().lastPathComponent
         let item = ImportedLocalFont(name: name, path: destination.path)
         localFonts.removeAll { $0.path == item.path }
         localFonts.insert(item, at: 0)
         Self.saveLocalFonts(localFonts)
     }
 
-    /// Fonts imported before the name-table rewrite ship with their own
-    /// PostScript names; port them in place once (same file size).
-    func portExistingFonts() {
-        for font in localFonts where !font.name.hasSuffix("✓") {
-            let reference = try? Data(contentsOf: URL(fileURLWithPath: SystemFontTarget.regular.systemPath))
-            guard let raw = try? Data(contentsOf: URL(fileURLWithPath: font.path)),
-                  let ported = SystemFontPorter.portToSystemUI(raw, matching: reference) else { continue }
-            try? ported.write(to: URL(fileURLWithPath: font.path), options: .atomic)
-            if let idx = localFonts.firstIndex(where: { $0.path == font.path }) {
-                localFonts[idx] = ImportedLocalFont(name: font.name + " ✓", path: font.path)
-            }
-        }
-        Self.saveLocalFonts(localFonts)
-    }
+    /// Kept for call sites from older builds; imported files are now kept in
+    /// their original form and converted per target at apply time.
+    func portExistingFonts() {}
 
     func removeLocalFont(_ font: ImportedLocalFont) {
         try? FileManager.default.removeItem(atPath: font.path)
@@ -308,6 +352,7 @@ struct SystemFontTool: View {
     @State private var stagedURL: URL?
     @State private var isApplying = false
     @State private var targetSize: Int64 = 0
+    @State private var forcedTargetOverride: SystemFontTarget?
 
     private func refreshTargetSize() {
         var st = stat()
@@ -485,11 +530,7 @@ struct SystemFontTool: View {
 
         Button {
             if isCached, let localURL {
-                applyFont(
-                    url: localURL,
-                    name: entry.name,
-                    targetPath: isEmoji ? SystemFontTarget.emoji.systemPath : target.systemPath
-                )
+                applyFont(url: localURL, name: entry.name, forcedTarget: isEmoji ? .emoji : nil)
             } else {
                 Task {
                     do {
@@ -526,9 +567,25 @@ struct SystemFontTool: View {
         }
     }
 
+    private func targetFileSize(_ target: SystemFontTarget) -> Int64 {
+        var st = stat()
+        return stat(target.systemPath, &st) == 0 ? Int64(st.st_size) : 0
+    }
+
+    private func targetSizes(for fontPath: String) -> (fits: Bool, auto: [SystemFontTarget]) {
+        guard let raw = try? Data(contentsOf: URL(fileURLWithPath: fontPath)) else { return (false, [target]) }
+        let auto = targetsForFont(raw)
+        let size = (try? FileManager.default.attributesOfItem(atPath: fontPath)[.size] as? Int64) ?? 0
+        let fits = auto.allSatisfy { target in
+            let limit = targetFileSize(target)
+            return limit <= 0 || size <= limit
+        }
+        return (fits, auto)
+    }
+
     private func localFontRow(_ font: ImportedLocalFont) -> some View {
         let fontSize = (try? FileManager.default.attributesOfItem(atPath: font.path)[.size] as? Int64) ?? 0
-        let fits = targetSize <= 0 || fontSize <= targetSize
+        let fits = targetSizes(for: font.path).fits
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(font.name)
@@ -554,7 +611,7 @@ struct SystemFontTool: View {
             }
             Spacer()
             Button {
-                applyFont(url: URL(fileURLWithPath: font.path), name: font.name, targetPath: target.systemPath)
+                applyFont(url: URL(fileURLWithPath: font.path), name: font.name)
             } label: {
                 Label(L("Replace"), systemImage: "arrow.down.doc.fill")
             }
@@ -564,32 +621,101 @@ struct SystemFontTool: View {
         }
     }
 
-    private func applyFont(url: URL, name: String, targetPath: String) {
+    /// A CJK font must go to both SFUI (Latin) and PingFang (Chinese)
+    /// because iOS renders Chinese UI text from PingFang, not from SFUI.
+    private func targetsForFont(_ raw: Data) -> [SystemFontTarget] {
+        if let forced = forcedTargetOverride { return [forced] }
+        if target == .regular || target == .chinese {
+            if let cov = SystemFontPorter.coverage(raw), cov.cjkSampleMissing == 0 {
+                return [.regular, .chinese]
+            }
+        }
+        return [target]
+    }
+
+    private func applyFont(url: URL, name: String, forcedTarget: SystemFontTarget? = nil) {
+        forcedTargetOverride = forcedTarget
+        guard let raw = try? Data(contentsOf: url) else {
+            statusBanner = L("Could not read") + " " + url.path
+            forcedTargetOverride = nil
+            return
+        }
+        let targets = targetsForFont(raw)
+        forcedTargetOverride = nil
         isApplying = true
         statusBanner = nil
-        var source = url
-        if let raw = try? Data(contentsOf: url),
-           let reference = try? Data(contentsOf: URL(fileURLWithPath: targetPath)),
-           let ported = SystemFontPorter.portToSystemUI(raw, matching: reference,
-                                                        postScriptBase: target.postScriptBase,
-                                                        family: target.fontFamily) {
-            let processed = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("facet-font-" + url.lastPathComponent)
-            try? ported.write(to: processed, options: .atomic)
-            source = processed
-        }
-        registry.stageOrWriteFileAsync(sourceURL: source, targetPath: targetPath, label: "font-\(name)") { result in
+        applyFontSequence(url: url, raw: raw, name: name, targets: targets, index: 0,
+                          messages: [], succeeded: false)
+    }
+
+    private func applyFontSequence(url: URL, raw: Data, name: String, targets: [SystemFontTarget],
+                                   index: Int, messages: [String], succeeded: Bool) {
+        guard index < targets.count else {
             isApplying = false
-            var extra = ""
+            statusBanner = messages.joined(separator: "\n")
+            if succeeded {
+                // Font files only take effect in already-running SpringBoard
+                // after it reloads them; do it for the user.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { RespringBridge.request() }
+            }
+            return
+        }
+        let t = targets[index]
+        var source = url
+        var failure: String?
+        if t != .emoji {
+            let sourceUPM = Double(SystemFontPorter.verticalMetrics(raw, sfntOffset: SystemFontPorter.firstFaceOffset(raw))?.unitsPerEm ?? 0)
+            var candidate: Data?
+            let boxAscent = sourceUPM > 0 ? t.cachedAscent * sourceUPM / t.originalUPM : 0
+            let boxDescent = sourceUPM > 0 ? t.cachedDescent * sourceUPM / t.originalUPM : 0
+            if t == .chinese {
+                candidate = SystemFontPorter.pingFangCollection(
+                    from: raw, advanceScale: sourceUPM > 0 ? t.originalUPM / sourceUPM : 1,
+                    reflowBox: (boxAscent, boxDescent))
+            } else {
+                var p = SystemFontPorter.port(raw, options: t.portOptions(for: raw))
+                if t == .regular, let data = p, boxAscent > 0,
+                   let laid = SystemFontPorter.layoutPinyinFace(data, boxAscent: boxAscent, boxDescent: boxDescent) {
+                    p = laid
+                }
+                if t != .emoji, var data = p, sourceUPM > 0 {
+                    _ = SystemFontPorter.scaleAdvances(&data, factor: t.originalUPM / sourceUPM)
+                    p = data
+                }
+                candidate = p
+            }
+            if let ported = candidate {
+                let processed = URL(fileURLWithPath: NSTemporaryDirectory())
+                    .appendingPathComponent("facet-\(t.rawValue)-" + url.lastPathComponent)
+                do {
+                    try ported.write(to: processed, options: .atomic)
+                    source = processed
+                } catch {
+                    failure = L("Failed: ") + error.localizedDescription
+                }
+            } else {
+                failure = L("Failed: ") + t.title
+            }
+        }
+        if let failure {
+            applyFontSequence(url: url, raw: raw, name: name, targets: targets, index: index + 1,
+                              messages: messages + [failure], succeeded: succeeded)
+            return
+        }
+        registry.stageOrWriteFileAsync(sourceURL: source, targetPath: t.systemPath,
+                                       label: "font-\(name)-\(t.rawValue)") { result in
+            var msg = "["
+            msg += t.title
+            msg += "] "
+            msg += result.message
             if result.ok {
-                // The file in the page cache is the new font now; the
-                // long-running font daemons keep the old tables cached, so
-                // ask them to restart (allowed only if they run as mobile).
                 for daemon in ["fontd", "com.apple.fontd", "CoreTextServicesD"] {
                     let rc = SystemOTATool.runCommand("/usr/bin/killall", [daemon])
-                    if rc == 0 { extra += " killed \(daemon)" }
+                    if rc == 0 { msg += " killed \(daemon)" }
                 }
             }
-            statusBanner = result.message + extra
+            applyFontSequence(url: url, raw: raw, name: name, targets: targets, index: index + 1,
+                              messages: messages + [msg], succeeded: succeeded || result.ok)
         }
     }
 }
