@@ -16,6 +16,7 @@ struct SystemAccentColorTool: View {
     @State private var usingSampleFallback = false
     @State private var statusMessage: String?
     @State private var stagedURL: URL?
+    @State private var isApplying = false
 
     private var modifiedCount: Int {
         entries.filter(\.isModified).count
@@ -57,6 +58,9 @@ struct SystemAccentColorTool: View {
                     Label(L("Refresh SpringBoard"), systemImage: "arrow.clockwise")
                 }
 
+                if isApplying {
+                    HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
+                }
                 if let statusMessage {
                     Text(statusMessage)
                         .font(.footnote)
@@ -140,6 +144,9 @@ struct SystemAccentColorTool: View {
         .onAppear {
             if entries.isEmpty { loadArchive() }
         }
+        .onReceive(KRWAccessManager.shared.$state) { state in
+            if case .sandboxEscaped = state { loadArchive() }
+        }
     }
 
     private func loadArchive() {
@@ -165,13 +172,17 @@ struct SystemAccentColorTool: View {
         guard modifiedCount > 0 else { return }
         if let originalData {
             let patched = CarColorParser.patch(originalData, entries: entries)
-            let result = registry.stageOrWrite(
+            isApplying = true
+            statusMessage = nil
+            registry.stageOrWriteAsync(
                 data: patched,
                 targetPath: appearance.systemPath,
                 label: "accent-\(appearance.rawValue)"
-            )
-            statusMessage = result.message
-            stagedURL = result.stagedURL
+            ) { result in
+                isApplying = false
+                statusMessage = result.message
+                stagedURL = result.stagedURL
+            }
         } else {
             let summary = entries.filter(\.isModified)
                 .map { "\($0.name): \($0.hexString)" }

@@ -36,7 +36,9 @@ final class ToolBackendRegistry: ObservableObject {
 
     @Published var backend: SystemToolBackend
 
-    init(backend: SystemToolBackend = LocalStagingToolBackend()) {
+    /// The real KRW backend is always installed; writes wait for activation
+    /// instead of falling back to local staging.
+    init(backend: SystemToolBackend = KRWSystemToolBackend.shared) {
         self.backend = backend
     }
 
@@ -59,6 +61,36 @@ final class ToolBackendRegistry: ObservableObject {
         let entry = "[tools] \(label) -> \(targetPath): \(result.ok ? "ok" : "failed") (\(result.message))"
         Task { @MainActor in FacetLog.shared.append(entry) }
         return result
+    }
+
+    /// Kernel-backed writes take several seconds of settle time; keep them
+    /// off the main thread so the UI stays responsive.
+    func stageOrWriteAsync(data: Data, targetPath: String, label: String,
+                           completion: @escaping @MainActor (ToolOperationResult) -> Void) {
+        let finish: @MainActor (ToolOperationResult) -> Void = { result in
+            let entry = "[tools] \(label) -> \(targetPath): \(result.ok ? "ok" : "failed") (\(result.message))"
+            FacetLog.shared.append(entry)
+            completion(result)
+        }
+        if let krw = backend as? KRWSystemToolBackend {
+            krw.stageOrWriteWhenActive(data: data, targetPath: targetPath, label: label, completion: finish)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [backend] in
+            let result = backend.stageOrWrite(data: data, targetPath: targetPath, label: label)
+            Task { @MainActor in finish(result) }
+        }
+    }
+
+    func stageOrWriteFileAsync(sourceURL: URL, targetPath: String, label: String,
+                               completion: @escaping @MainActor (ToolOperationResult) -> Void) {
+        guard let data = try? Data(contentsOf: sourceURL) else {
+            Task { @MainActor in
+                completion(ToolOperationResult(ok: false, message: L("Could not read") + " " + sourceURL.path))
+            }
+            return
+        }
+        stageOrWriteAsync(data: data, targetPath: targetPath, label: label, completion: completion)
     }
 }
 

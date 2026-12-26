@@ -90,6 +90,7 @@ struct MobileGestaltTool: View {
     @State private var showingInspector = false
     @State private var statusMessage: String?
     @State private var stagedURL: URL?
+    @State private var isApplying = false
 
     var body: some View {
         List {
@@ -189,6 +190,9 @@ struct MobileGestaltTool: View {
                 Text(L("Custom CacheExtra Keys"))
             }
 
+            if isApplying {
+                HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
+            }
             if let statusMessage {
                 Section(L("Status")) {
                     Text(statusMessage)
@@ -223,6 +227,9 @@ struct MobileGestaltTool: View {
         }
         .onAppear {
             loadInitialPlistIfReadable()
+        }
+        .onReceive(KRWAccessManager.shared.$state) { state in
+            if case .sandboxEscaped = state { loadInitialPlistIfReadable() }
         }
         .fileImporter(
             isPresented: $showingImporter,
@@ -338,13 +345,16 @@ struct MobileGestaltTool: View {
                 return
             }
             _ = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
-            let result = registry.stageOrWrite(
+            isApplying = true
+            registry.stageOrWriteAsync(
                 data: data,
                 targetPath: Self.systemPath,
                 label: "mobilegestalt"
-            )
-            statusMessage = result.message
-            stagedURL = result.stagedURL
+            ) { result in
+                isApplying = false
+                statusMessage = result.message
+                stagedURL = result.stagedURL
+            }
         } catch {
             statusMessage = L("Validation failed: ") + error.localizedDescription
         }

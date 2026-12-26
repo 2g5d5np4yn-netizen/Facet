@@ -1,4 +1,4 @@
-// Facet localization
+﻿// Facet localization
 "%d files" = "%d 個檔案";
 "A toolbox for your iPhone" = "iPhone 多功能工具";
 "About" = "關於";
@@ -1078,3 +1078,6 @@
 "KRW system file access" = "KRW 系統檔案存取";
 "Issues sandbox tokens for / and /private/var so the tools can read system files. Root-owned files are rewritten by unlocking an open descriptor; files on the sealed /System volume go through the page cache and cannot grow beyond their original size. Tokens only last for this launch." = "為 / 和 /private/var 簽發沙盒權杖，使工具可以讀取系統檔案。root 屬主檔案透過解鎖已開啟的描述符重寫；/System 封印卷上的檔案經頁快取寫入，新內容不能超過原檔案大小。權杖僅在本次啟動有效。";
 "KRW (Terminus)" = "KRW (Terminus)";
+"Applying…" = "正在寫入…";
+"System file access is not active yet; activating now" = "系統檔案存取尚未啟用，正在啟用";
+"System file access could not be activated" = "系統檔案存取啟用失敗";

@@ -268,6 +268,7 @@ struct SystemFontTool: View {
     @State private var showingRepoSheet = false
     @State private var statusBanner: String?
     @State private var stagedURL: URL?
+    @State private var isApplying = false
 
     private static let fontTypes: [UTType] = {
         var types: [UTType] = [.font]
@@ -378,6 +379,9 @@ struct SystemFontTool: View {
                 }
             }
 
+            if isApplying {
+                HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
+            }
             if let statusBanner {
                 Section(L("Status")) {
                     Text(statusBanner)
@@ -488,9 +492,13 @@ struct SystemFontTool: View {
     }
 
     private func applyFont(url: URL, name: String, targetPath: String) {
-        let result = registry.stageOrWriteFile(sourceURL: url, targetPath: targetPath, label: "font-\(name)")
-        statusBanner = result.message
-        stagedURL = result.stagedURL
+        isApplying = true
+        statusBanner = nil
+        registry.stageOrWriteFileAsync(sourceURL: url, targetPath: targetPath, label: "font-\(name)") { result in
+            isApplying = false
+            statusBanner = result.message
+            stagedURL = result.stagedURL
+        }
     }
 }
 

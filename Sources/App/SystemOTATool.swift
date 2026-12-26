@@ -25,6 +25,7 @@ struct SystemOTATool: View {
 
     @ObservedObject private var registry = ToolBackendRegistry.shared
     @State private var daemons: [OTADaemonInfo] = defaultDaemons
+    @State private var isApplying = false
     @State private var statusMessage: String?
     @State private var stagedURL: URL?
 
@@ -70,7 +71,10 @@ struct SystemOTATool: View {
                     Label(L("Restore System OTA Updates"), systemImage: "arrow.counterclockwise")
                 }
 
-                if let statusMessage {
+                if isApplying {
+                HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
+            }
+            if let statusMessage {
                     Text(statusMessage)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -114,6 +118,9 @@ struct SystemOTATool: View {
             }
         }
         .onAppear(perform: reloadFromSystem)
+        .onReceive(KRWAccessManager.shared.$state) { state in
+            if case .sandboxEscaped = state { reloadFromSystem() }
+        }
     }
 
     private func stateBadge(_ disabled: Bool?) -> String {
@@ -154,13 +161,16 @@ struct SystemOTATool: View {
 
         do {
             let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
-            let result = registry.stageOrWrite(
+            isApplying = true
+            registry.stageOrWriteAsync(
                 data: data,
                 targetPath: Self.disabledPlistPath,
                 label: disabled ? "ota-disable" : "ota-enable"
-            )
-            statusMessage = result.message
-            stagedURL = result.stagedURL
+            ) { result in
+                isApplying = false
+                statusMessage = result.message
+                stagedURL = result.stagedURL
+            }
         } catch {
             statusMessage = L("Failed: ") + error.localizedDescription
         }

@@ -7,6 +7,10 @@ typedef void (^FacetKRWFileLogBlock)(NSString *message);
 
 FOUNDATION_EXPORT void FacetKRWFileSetLogHandler(FacetKRWFileLogBlock _Nullable handler);
 
+/// Points the ANE carrier at a long-lived static address so a later free of
+/// the last written object cannot fault another process's ANE work.
+FOUNDATION_EXPORT void FacetKRWFileParkCarrier(void);
+
 /// Durable step log that survives kernel panics (fsync after every line).
 FOUNDATION_EXPORT void FacetKRWFileSetDurableLog(const char * _Nullable path);
 

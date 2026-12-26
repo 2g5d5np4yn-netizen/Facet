@@ -31,6 +31,7 @@ struct DesktopMaterialTool: View {
     @State private var enabledPresetIDs: Set<String> = []
     @State private var statusMessage: String?
     @State private var stagedURL: URL?
+    @State private var isApplying = false
 
     var body: some View {
         List {
@@ -49,6 +50,9 @@ struct DesktopMaterialTool: View {
                 presetSections
             }
 
+            if isApplying {
+                HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
+            }
             if let statusMessage {
                 Section(L("Status")) {
                     Text(statusMessage)
@@ -163,6 +167,12 @@ struct DesktopMaterialTool: View {
     }
 
     private func applyMaterialChange() {
+        isApplying = true
+        statusMessage = nil
+        let target = selectedTarget
+        let tint = tintColor
+        let blur = blurRadius
+        DispatchQueue.global(qos: .userInitiated).async {
         var messages: [String] = []
         var lastURL: URL?
 
@@ -170,9 +180,9 @@ struct DesktopMaterialTool: View {
             let expectedSize = registry.readFile(at: path)?.count
             do {
                 let data = try MaterialRecipeBuilder.buildRecipe(
-                    for: selectedTarget,
-                    color: tintColor,
-                    blurRadius: blurRadius,
+                    for: target,
+                    color: tint,
+                    blurRadius: blur,
                     matchingSize: expectedSize
                 )
                 let res = registry.stageOrWrite(
@@ -187,8 +197,13 @@ struct DesktopMaterialTool: View {
             }
         }
 
-        statusMessage = messages.joined(separator: "\n")
-        stagedURL = lastURL
+        let summary = messages.joined(separator: "\n")
+        DispatchQueue.main.async {
+            isApplying = false
+            statusMessage = summary
+            stagedURL = lastURL
+        }
+        }
     }
 
     private func applySelectedPresets() {

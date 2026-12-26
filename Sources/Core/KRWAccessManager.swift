@@ -87,12 +87,33 @@ final class KRWAccessManager: ObservableObject {
         }
     }
 
+    /// Opt-out: activation runs on every launch unless the user turned it off.
     func launchIfEnabled() {
-        let enabled = UserDefaults.standard.bool(forKey: Self.autoActivateKey)
+        let defaults = UserDefaults.standard
+        let enabled = defaults.object(forKey: Self.autoActivateKey) as? Bool ?? true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             guard enabled, self?.state == .inactive else { return }
             self?.activate()
         }
+    }
+
+    private var pending: [(Bool) -> Void] = []
+
+    /// Runs `work(active:)` once activation succeeded (or failed). Starts
+    /// activation when needed. Never falls back to local staging.
+    func whenActive(_ work: @escaping (Bool) -> Void) {
+        if state.isActive {
+            work(true)
+            return
+        }
+        pending.append(work)
+        activate()
+    }
+
+    private func runPending(_ ok: Bool) {
+        let jobs = pending
+        pending.removeAll()
+        jobs.forEach { $0(ok) }
     }
 
     private func set(_ newState: KRWAccessState, _ message: String) {
@@ -106,7 +127,7 @@ final class KRWAccessManager: ObservableObject {
 
     private func fail(_ message: String) {
         set(.failed(message), message)
-        ToolBackendRegistry.shared.backend = LocalStagingToolBackend()
+        runPending(false)
     }
 
     private func runEscape() {
@@ -149,6 +170,7 @@ final class KRWAccessManager: ObservableObject {
                 guard let self else { return }
                 self.set(.sandboxEscaped, L("Tokens consumed") + ": \(consumed)")
                 ToolBackendRegistry.shared.backend = KRWSystemToolBackend.shared
+                self.runPending(true)
             }
         }
     }
@@ -197,10 +219,14 @@ final class KRWUnlockedDescriptor {
     /// set panics on the kernel's v_writecount underflow check. If the
     /// restore fails the descriptors are deliberately kept open.
     func closeAll() {
-        if !restored, !copies.isEmpty {
-            let rc = system ? FacetKRWFileRestoreSystemDescriptor(fd) : FacetKRWFileRestoreDescriptor(fd)
-            restored = rc == 0
-            if !restored { return }
+        if !copies.isEmpty {
+            // The carrier still references fileglob+0x10; park it before the
+            // close frees the fileglob, otherwise the next ANE user panics.
+            FacetKRWFileParkCarrier()
+            if !restored {
+                _ = system ? FacetKRWFileRestoreSystemDescriptor(fd) : FacetKRWFileRestoreDescriptor(fd)
+                restored = true
+            }
         }
         copies.forEach { Darwin.close($0) }
         copies = []
@@ -220,8 +246,6 @@ final class KRWSystemToolBackend: SystemToolBackend {
 
     var isSystemWriteAvailable: Bool { KRWAccessManager.shared.isActive }
 
-    private let staging = LocalStagingToolBackend()
-
     func readFile(at path: String) -> Data? {
         guard KRWAccessManager.shared.isActive else { return nil }
         return try? Data(contentsOf: URL(fileURLWithPath: path))
@@ -229,19 +253,27 @@ final class KRWSystemToolBackend: SystemToolBackend {
 
     func stageOrWrite(data: Data, targetPath: String, label: String) -> ToolOperationResult {
         guard KRWAccessManager.shared.isActive else {
-            let staged = staging.stageOrWrite(data: data, targetPath: targetPath, label: label)
-            return ToolOperationResult(
-                ok: staged.ok,
-                message: L("System file access is not active; staged locally") + ". " + staged.message,
-                stagedURL: staged.stagedURL)
+            KRWAccessManager.shared.activate()
+            return ToolOperationResult(ok: false, message: L("System file access is not active yet; activating now"))
         }
-        let result = Self.writeDirectly(data, to: targetPath)
-        if result.ok { return result }
-        // Keep a copy the user can inspect or push later.
-        let staged = staging.stageOrWrite(data: data, targetPath: targetPath, label: label)
-        return ToolOperationResult(ok: false,
-                                   message: result.message + " → " + staged.message,
-                                   stagedURL: staged.stagedURL)
+        return Self.writeDirectly(data, to: targetPath)
+    }
+
+    /// Waits for activation (starting it if needed) and then writes for real.
+    func stageOrWriteWhenActive(data: Data, targetPath: String, label: String,
+                                completion: @escaping @MainActor (ToolOperationResult) -> Void) {
+        KRWAccessManager.shared.whenActive { ok in
+            guard ok else {
+                Task { @MainActor in
+                    completion(ToolOperationResult(ok: false, message: L("System file access could not be activated")))
+                }
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Self.writeDirectly(data, to: targetPath)
+                Task { @MainActor in completion(result) }
+            }
+        }
     }
 
     func stageOrWriteFile(sourceURL: URL, targetPath: String, label: String) -> ToolOperationResult {

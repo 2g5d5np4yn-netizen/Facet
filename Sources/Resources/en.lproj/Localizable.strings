@@ -1076,3 +1076,6 @@
 "KRW system file access" = "KRW system file access";
 "Issues sandbox tokens for / and /private/var so the tools can read system files. Root-owned files are rewritten by unlocking an open descriptor; files on the sealed /System volume go through the page cache and cannot grow beyond their original size. Tokens only last for this launch." = "Issues sandbox tokens for / and /private/var so the tools can read system files. Root-owned files are rewritten by unlocking an open descriptor; files on the sealed /System volume go through the page cache and cannot grow beyond their original size. Tokens only last for this launch.";
 "KRW (Terminus)" = "KRW (Terminus)";
+"Applying…" = "Applying…";
+"System file access is not active yet; activating now" = "System file access is not active yet; activating now";
+"System file access could not be activated" = "System file access could not be activated";

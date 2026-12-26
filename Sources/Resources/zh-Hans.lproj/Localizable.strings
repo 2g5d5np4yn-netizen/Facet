@@ -1078,3 +1078,6 @@
 "KRW system file access" = "KRW 系统文件访问";
 "Issues sandbox tokens for / and /private/var so the tools can read system files. Root-owned files are rewritten by unlocking an open descriptor; files on the sealed /System volume go through the page cache and cannot grow beyond their original size. Tokens only last for this launch." = "为 / 和 /private/var 签发沙盒令牌，使工具可以读取系统文件。root 属主文件通过解锁已打开的描述符重写；/System 封印卷上的文件经页缓存写入，新内容不能超过原文件大小。令牌仅在本次启动有效。";
 "KRW (Terminus)" = "KRW (Terminus)";
+"Applying…" = "正在写入…";
+"System file access is not active yet; activating now" = "系统文件访问尚未激活，正在激活";
+"System file access could not be activated" = "系统文件访问激活失败";
