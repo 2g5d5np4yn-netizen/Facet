@@ -37,6 +37,24 @@ final class KRWAccessManager: ObservableObject {
 
     @Published private(set) var state: KRWAccessState = .inactive
     @Published private(set) var lastMessage = ""
+    /// True while a kernel-backed write is in flight; tools disable their
+    /// apply controls so two KRW flows can never interleave.
+    @Published private(set) var busy = false
+
+    /// Every KRW unlock/write/close sequence runs here, one at a time.
+    private let serialQueue = DispatchQueue(label: "com.huami.facet.krw.serial", qos: .userInitiated)
+
+    func performWrite(_ work: @escaping () -> ToolOperationResult,
+                      completion: @escaping @MainActor (ToolOperationResult) -> Void) {
+        DispatchQueue.main.async { self.busy = true }
+        serialQueue.async {
+            let result = work()
+            DispatchQueue.main.async {
+                self.busy = false
+                completion(result)
+            }
+        }
+    }
 
     private let queue = DispatchQueue(label: "com.huami.facet.krwaccess", qos: .userInitiated)
     private var cancellables = Set<AnyCancellable>()
@@ -269,10 +287,9 @@ final class KRWSystemToolBackend: SystemToolBackend {
                 }
                 return
             }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let result = Self.writeDirectly(data, to: targetPath)
-                Task { @MainActor in completion(result) }
-            }
+            KRWAccessManager.shared.performWrite({
+                Self.writeDirectly(data, to: targetPath)
+            }, completion: completion)
         }
     }
 

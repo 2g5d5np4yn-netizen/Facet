@@ -219,7 +219,8 @@ struct DesktopMaterialTool: View {
             }
         }
         let manifest = Data(payloadLines.joined(separator: "\n").utf8)
-        let result = registry.stageOrWrite(
+        // Presets are a design manifest only; keep it as a local document.
+        let result = LocalStagingToolBackend().stageOrWrite(
             data: manifest,
             targetPath: "DesktopUIPresets.txt",
             label: "ui-presets"

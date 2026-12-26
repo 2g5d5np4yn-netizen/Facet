@@ -1079,3 +1079,11 @@
 "Applying…" = "Applying…";
 "System file access is not active yet; activating now" = "System file access is not active yet; activating now";
 "System file access could not be activated" = "System file access could not be activated";
+
+"Waiting for system file access; the real colors load automatically once active." = "Waiting for system file access; the real colors load automatically once active.";
+"Retry activation" = "Retry activation";
+"① Choose the system font to replace" = "① Choose the system font to replace";
+"The replacement must not be larger than the original: the sealed system volume is rewritten in place and cannot grow." = "The replacement must not be larger than the original: the sealed system volume is rewritten in place and cannot grow.";
+"Current size" = "Current size";
+"② Import a font, ③ tap Replace" = "② Import a font, ③ tap Replace";
+"Imported fonts are stored in the app's Documents folder. Tap Replace to write the selected one over the target system font; the change is live immediately and reverts on reboot." = "Imported fonts are stored in the app's Documents folder. Tap Replace to write the selected one over the target system font; the change is live immediately and reverts on reboot.";

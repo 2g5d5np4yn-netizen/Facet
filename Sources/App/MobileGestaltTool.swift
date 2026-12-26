@@ -190,7 +190,7 @@ struct MobileGestaltTool: View {
                 Text(L("Custom CacheExtra Keys"))
             }
 
-            if isApplying {
+            if isApplying || KRWAccessManager.shared.busy {
                 HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
             }
             if let statusMessage {

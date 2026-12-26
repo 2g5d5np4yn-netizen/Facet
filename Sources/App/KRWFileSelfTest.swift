@@ -18,6 +18,7 @@ final class KRWFileSelfTest {
     private var sandboxMode = false
     private var fgMode = false
     private var managerMode = false
+    private var readCarMode = false
     private var sysMode = false
     private var managerWriteStarted = false
     private let queue = DispatchQueue(label: "com.huami.facet.krwfile.selftest")
@@ -31,11 +32,13 @@ final class KRWFileSelfTest {
         let fileMode = arguments.contains("--krw-file-selftest")
         let fg = arguments.contains("--krw-fg-selftest")
         let manager = arguments.contains("--krw-manager-selftest")
+        let readCar = arguments.contains("--krw-readcar-selftest")
         let sys = arguments.contains("--krw-sys-selftest")
         let sandboxMode = arguments.contains("--krw-sandbox-selftest") || fg || sys
-        guard fileMode || sandboxMode || manager else {
+        guard fileMode || sandboxMode || manager || readCar else {
             return
         }
+        self.readCarMode = readCar
         self.sandboxMode = sandboxMode
         self.fgMode = fg
         self.sysMode = sys
@@ -51,6 +54,10 @@ final class KRWFileSelfTest {
         beginProgressLog()
         if managerMode {
             startManagerTest()
+            return
+        }
+        if readCarMode {
+            startReadCarTest()
             return
         }
         append("Terminus init requested")
@@ -268,6 +275,34 @@ final class KRWFileSelfTest {
 
     /// End-to-end: the production activation path (KRWAccessManager) and the
     /// real tool backend, writing a root-owned system file with identical bytes.
+    /// Read-only: what do the accent .car files really contain right now?
+    private func startReadCarTest() {
+        KRWAccessManager.shared.$state
+            .receive(on: RunLoop.main)
+            .sink { [weak self] state in
+                guard let self else { return }
+                self.append("state=\(state)")
+                if state == .sandboxEscaped, !self.managerWriteStarted {
+                    self.managerWriteStarted = true
+                    for appearance in [CarColorParser.Appearance.dark, .light] {
+                        let path = appearance.systemPath
+                        if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                           let entries = try? CarColorParser.parse(data) {
+                            let line = entries.map { "\($0.name)=\($0.hexString)" }.joined(separator: " ")
+                            self.append("\(appearance.rawValue): \(line)")
+                        } else {
+                            self.append("\(appearance.rawValue): unreadable")
+                        }
+                    }
+                    self.finish("readcar done", controller: TerminusController.shared)
+                } else if case .failed = state {
+                    self.finish("activation failed", controller: TerminusController.shared)
+                }
+            }
+            .store(in: &cancellables)
+        KRWAccessManager.shared.activate()
+    }
+
     private func startManagerTest() {
         append("manager test: activating KRWAccessManager")
         let durable = NSTemporaryDirectory() + "KRWFile-c.log"

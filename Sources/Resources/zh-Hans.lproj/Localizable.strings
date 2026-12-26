@@ -1081,3 +1081,11 @@
 "Applying…" = "正在写入…";
 "System file access is not active yet; activating now" = "系统文件访问尚未激活，正在激活";
 "System file access could not be activated" = "系统文件访问激活失败";
+
+"Waiting for system file access; the real colors load automatically once active." = "正在等待系统文件访问就绪，就绪后会自动加载真实颜色。";
+"Retry activation" = "重试激活";
+"① Choose the system font to replace" = "① 选择要替换的系统字体";
+"The replacement must not be larger than the original: the sealed system volume is rewritten in place and cannot grow." = "替换字体不能比原字体大：封印系统卷只能原地覆写，不能增大。";
+"Current size" = "当前大小";
+"② Import a font, ③ tap Replace" = "② 导入字体，③ 点「替换」";
+"Imported fonts are stored in the app's Documents folder. Tap Replace to write the selected one over the target system font; the change is live immediately and reverts on reboot." = "导入的字体保存在 App 的 Documents 里。点「替换」会把它覆写到上面选中的系统字体，立即生效，重启后还原。";

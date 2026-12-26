@@ -71,7 +71,7 @@ struct SystemOTATool: View {
                     Label(L("Restore System OTA Updates"), systemImage: "arrow.counterclockwise")
                 }
 
-                if isApplying {
+                if isApplying || KRWAccessManager.shared.busy {
                 HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
             }
             if let statusMessage {

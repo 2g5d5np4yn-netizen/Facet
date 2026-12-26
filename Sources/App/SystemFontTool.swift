@@ -269,6 +269,12 @@ struct SystemFontTool: View {
     @State private var statusBanner: String?
     @State private var stagedURL: URL?
     @State private var isApplying = false
+    @State private var targetSize: Int64 = 0
+
+    private func refreshTargetSize() {
+        var st = stat()
+        targetSize = stat(target.systemPath, &st) == 0 ? Int64(st.st_size) : 0
+    }
 
     private static let fontTypes: [UTType] = {
         var types: [UTType] = [.font]
@@ -279,19 +285,20 @@ struct SystemFontTool: View {
 
     var body: some View {
         List {
-            if !registry.isSystemWriteAvailable {
+            if !KRWAccessManager.shared.isActive {
                 Section {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "info.circle")
-                            .foregroundStyle(.secondary)
-                        Text(L("Running in preview mode: you can import, download and live-preview fonts now. Applying writes a staged copy to Documents until a file backend is connected."))
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(L("Waiting for system file access; the real colors load automatically once active."))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                    Button(L("Retry activation")) { KRWAccessManager.shared.activate() }
+                        .font(.footnote)
                 }
             }
 
-            Section(L("Target")) {
+            Section {
                 Picker(L("Target"), selection: $target) {
                     ForEach(SystemFontTarget.allCases) { item in
                         Text(item.title).tag(item)
@@ -303,6 +310,11 @@ struct SystemFontTool: View {
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+                LabeledContent(L("Current size"), value: ByteCountFormatter.string(fromByteCount: targetSize, countStyle: .file))
+            } header: {
+                Text(L("① Choose the system font to replace"))
+            } footer: {
+                Text(L("The replacement must not be larger than the original: the sealed system volume is rewritten in place and cannot grow."))
             }
 
             Section {
@@ -313,23 +325,7 @@ struct SystemFontTool: View {
                 }
 
                 ForEach(catalog.localFonts) { font in
-                    Button {
-                        applyFont(url: URL(fileURLWithPath: font.path), name: font.name, targetPath: target.systemPath)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(font.name)
-                                    .font(SystemFontCatalogStore.previewFont(at: font.path, size: 17))
-                                    .foregroundStyle(.primary)
-                                Text(L("AaBbCc 123456 字体预览"))
-                                    .font(SystemFontCatalogStore.previewFont(at: font.path, size: 13))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "square.and.arrow.down")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    localFontRow(font)
                     .swipeActions {
                         Button(role: .destructive) {
                             catalog.removeLocalFont(font)
@@ -339,9 +335,9 @@ struct SystemFontTool: View {
                     }
                 }
             } header: {
-                Text(L("Local Fonts"))
+                Text(L("② Import a font, ③ tap Replace"))
             } footer: {
-                Text(L("Imported fonts are stored in the app's Documents folder and previewed live with CoreText."))
+                Text(L("Imported fonts are stored in the app's Documents folder. Tap Replace to write the selected one over the target system font; the change is live immediately and reverts on reboot."))
             }
 
             ForEach(catalog.repos) { repo in
@@ -379,7 +375,7 @@ struct SystemFontTool: View {
                 }
             }
 
-            if isApplying {
+            if isApplying || KRWAccessManager.shared.busy {
                 HStack(spacing: 8) { ProgressView(); Text(L("Applying…")) }
             }
             if let statusBanner {
@@ -387,11 +383,6 @@ struct SystemFontTool: View {
                     Text(statusBanner)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    if let stagedURL {
-                        ShareLink(item: stagedURL) {
-                            Label(L("Share Staged File"), systemImage: "square.and.arrow.up")
-                        }
-                    }
                 }
             }
 
@@ -415,9 +406,14 @@ struct SystemFontTool: View {
             }
         }
         .task {
+            refreshTargetSize()
             if catalog.repos.isEmpty {
                 await catalog.refreshRepos()
             }
+        }
+        .onChange(of: target) { _ in refreshTargetSize() }
+        .onReceive(KRWAccessManager.shared.$state) { state in
+            if case .sandboxEscaped = state { refreshTargetSize() }
         }
         .fileImporter(
             isPresented: $showingImporter,
@@ -488,6 +484,33 @@ struct SystemFontTool: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+
+    private func localFontRow(_ font: ImportedLocalFont) -> some View {
+        let fontSize = (try? FileManager.default.attributesOfItem(atPath: font.path)[.size] as? Int64) ?? 0
+        let fits = targetSize <= 0 || fontSize <= targetSize
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(font.name)
+                    .font(SystemFontCatalogStore.previewFont(at: font.path, size: 17))
+                    .foregroundStyle(.primary)
+                Text(L("AaBbCc 123456 字体预览"))
+                    .font(SystemFontCatalogStore.previewFont(at: font.path, size: 13))
+                    .foregroundStyle(.secondary)
+                Text(ByteCountFormatter.string(fromByteCount: fontSize, countStyle: .file))
+                    .font(.caption)
+                    .foregroundStyle(fits ? Color.secondary : Color.red)
+            }
+            Spacer()
+            Button {
+                applyFont(url: URL(fileURLWithPath: font.path), name: font.name, targetPath: target.systemPath)
+            } label: {
+                Label(L("Replace"), systemImage: "arrow.down.doc.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(!KRWAccessManager.shared.isActive || isApplying || KRWAccessManager.shared.busy || !fits)
         }
     }
 

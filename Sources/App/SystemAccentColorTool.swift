@@ -50,7 +50,19 @@ struct SystemAccentColorTool: View {
                         systemImage: "paintpalette"
                     )
                 }
-                .disabled(modifiedCount == 0)
+                .disabled(modifiedCount == 0 || usingSampleFallback || KRWAccessManager.shared.busy)
+
+                if usingSampleFallback {
+                    // The real archive could not be read: activation is still
+                    // running (or failed). Never fall back to writing samples.
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(L("Waiting for system file access; the real colors load automatically once active."))
+                    }
+                    .font(.footnote)
+                    Button(L("Retry activation")) { KRWAccessManager.shared.activate() }
+                    .font(.footnote)
+                }
 
                 Button {
                     model.respring()
@@ -65,11 +77,6 @@ struct SystemAccentColorTool: View {
                     Text(statusMessage)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                }
-                if let stagedURL {
-                    ShareLink(item: stagedURL) {
-                        Label(L("Share Patched .car"), systemImage: "square.and.arrow.up")
-                    }
                 }
             } footer: {
                 Text(L("Patches 4-byte BGRA entries inside the CoreUI .car archive without changing file size. Changes revert after reboot."))
@@ -145,7 +152,11 @@ struct SystemAccentColorTool: View {
             if entries.isEmpty { loadArchive() }
         }
         .onReceive(KRWAccessManager.shared.$state) { state in
-            if case .sandboxEscaped = state { loadArchive() }
+            switch state {
+            case .sandboxEscaped: loadArchive()
+            case .failed(let message): statusMessage = message
+            default: break
+            }
         }
     }
 
@@ -184,17 +195,17 @@ struct SystemAccentColorTool: View {
                 stagedURL = result.stagedURL
             }
         } else {
-            let summary = entries.filter(\.isModified)
-                .map { "\($0.name): \($0.hexString)" }
-                .joined(separator: "\n")
-            let payload = Data(summary.utf8)
-            let result = registry.stageOrWrite(
-                data: payload,
-                targetPath: "AccentColorPreview-\(appearance.rawValue).txt",
-                label: "accent-preview"
-            )
-            statusMessage = result.message
-            stagedURL = result.stagedURL
+            // No real archive loaded: never write sample colors anywhere.
+            isApplying = true
+            statusMessage = L("System file access is not active yet; activating now")
+            KRWAccessManager.shared.whenActive { ok in
+                Task { @MainActor in
+                    isApplying = false
+                    if ok { loadArchive() } else {
+                        statusMessage = L("System file access could not be activated")
+                    }
+                }
+            }
         }
     }
 }
