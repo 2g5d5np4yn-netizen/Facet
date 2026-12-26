@@ -119,10 +119,31 @@ final class SystemFontCatalogStore: ObservableObject {
         }
         try fm.copyItem(at: url, to: destination)
 
-        let name = url.deletingPathExtension().lastPathComponent
+        // CoreText only picks the font up as the system font when its faces
+        // carry the SF PostScript names, so rewrite the name table on import.
+        var name = url.deletingPathExtension().lastPathComponent
+        if let raw = try? Data(contentsOf: destination),
+           let ported = SystemFontPorter.portToSystemUI(raw) {
+            try ported.write(to: destination, options: .atomic)
+            name += " ✓"
+        }
         let item = ImportedLocalFont(name: name, path: destination.path)
         localFonts.removeAll { $0.path == item.path }
         localFonts.insert(item, at: 0)
+        Self.saveLocalFonts(localFonts)
+    }
+
+    /// Fonts imported before the name-table rewrite ship with their own
+    /// PostScript names; port them in place once (same file size).
+    func portExistingFonts() {
+        for font in localFonts where !font.name.hasSuffix("✓") {
+            guard let raw = try? Data(contentsOf: URL(fileURLWithPath: font.path)),
+                  let ported = SystemFontPorter.portToSystemUI(raw) else { continue }
+            try? ported.write(to: URL(fileURLWithPath: font.path), options: .atomic)
+            if let idx = localFonts.firstIndex(where: { $0.path == font.path }) {
+                localFonts[idx] = ImportedLocalFont(name: font.name + " ✓", path: font.path)
+            }
+        }
         Self.saveLocalFonts(localFonts)
     }
 
@@ -407,6 +428,7 @@ struct SystemFontTool: View {
             }
         }
         .task {
+            catalog.portExistingFonts()
             refreshTargetSize()
             if catalog.repos.isEmpty {
                 await catalog.refreshRepos()

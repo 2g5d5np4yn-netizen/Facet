@@ -101,6 +101,7 @@
 		B035754224EF068B34300F9F /* Data+Serialization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 082E3B0FB6744D3F37A61DD6 /* Data+Serialization.swift */; };
 		B36376ED207EC32D6F1759BA /* Archive+Reading.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93746F5FFB312A2942D67010 /* Archive+Reading.swift */; };
 		B3C7900EF49E200C778E8772 /* ToolBackendBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 842B2B08A4B6111E1EBF907B /* ToolBackendBridge.swift */; };
+		5C7E9A1B2D3F4051E6A70829 /* SystemFontPorter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B4D6F8E0A1C2034F5B60718 /* SystemFontPorter.swift */; };
 		7A1C4E2D9B3F5061C2D4E6F8 /* KRWAccessManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E5F7A9B1C2D3045E6F70819 /* KRWAccessManager.swift */; };
 		B7881E8E635E897D1D715D1A /* PlistStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BD7E05733642CF9D53C6AAC /* PlistStore.swift */; };
 		B8EEBCC5B59155CAA2F743F6 /* StatusBarTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73D28630E1D6DECD785C8F68 /* StatusBarTool.swift */; };
@@ -240,6 +241,7 @@
 		81CB7F68C0C94CA9DEEEE32B /* AirBeepStartSilence.caf */ = {isa = PBXFileReference; path = AirBeepStartSilence.caf; sourceTree = "<group>"; };
 		8326B6B0048679B88E211F58 /* Archive+ReadingDeprecated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Archive+ReadingDeprecated.swift"; sourceTree = "<group>"; };
 		842B2B08A4B6111E1EBF907B /* ToolBackendBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolBackendBridge.swift; sourceTree = "<group>"; };
+		9B4D6F8E0A1C2034F5B60718 /* SystemFontPorter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemFontPorter.swift; sourceTree = "<group>"; };
 		3E5F7A9B1C2D3045E6F70819 /* KRWAccessManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KRWAccessManager.swift; sourceTree = "<group>"; };
 		846D1BFDF43FD0E269020473 /* Archive+Writing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Archive+Writing.swift"; sourceTree = "<group>"; };
 		852A0481DBF2202C3B5AF7EE /* libkrw_conformance.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libkrw_conformance.h; sourceTree = "<group>"; };
@@ -344,6 +346,7 @@
 				A901B6C8D5B4A624211500AA /* StoredFile.swift */,
 				1097748D7EC9B75715A7F8D0 /* ToneStore.swift */,
 				842B2B08A4B6111E1EBF907B /* ToolBackendBridge.swift */,
+				9B4D6F8E0A1C2034F5B60718 /* SystemFontPorter.swift */,
 				3E5F7A9B1C2D3045E6F70819 /* KRWAccessManager.swift */,
 				066D2BAFFD09E14B51B6593B /* WalletCard.swift */,
 			);
@@ -858,6 +861,7 @@
 				5FFD129BC644EFC633FDC4E2 /* TerminusController.swift in Sources */,
 				5152D9D83D20B3EE89491009 /* ToneStore.swift in Sources */,
 				B3C7900EF49E200C778E8772 /* ToolBackendBridge.swift in Sources */,
+				5C7E9A1B2D3F4051E6A70829 /* SystemFontPorter.swift in Sources */,
 				7A1C4E2D9B3F5061C2D4E6F8 /* KRWAccessManager.swift in Sources */,
 				8293378A07EAA43AB1863767 /* ToolsView.swift in Sources */,
 				5B881B5C9F23909F9D64B83D /* URL+ZIP.swift in Sources */,
