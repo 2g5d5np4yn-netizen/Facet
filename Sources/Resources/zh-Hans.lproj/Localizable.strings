@@ -877,7 +877,6 @@
 "Kernel slide" = "内核偏移";
 "Last error" = "最近错误";
 "Low Power Mode" = "低电量模式";
-"No exact Terminus profile for this device/build" = "此设备/系统版本没有精确的 Terminus 配置";
 "No matching events" = "暂无符合条件的事件";
 "Nominal" = "正常";
 "Normal power" = "常规供电";
@@ -1063,7 +1062,6 @@
 "Inactive" = "未激活";
 "System file access active" = "系统文件访问已激活";
 "Waiting for Terminus" = "等待 Terminus";
-"Unsupported target" = "不支持的设备/系统";
 "Terminus init failed" = "Terminus 初始化失败";
 "Tokens consumed" = "已消费令牌";
 "sandbox tokens were issued but none could be consumed" = "令牌已签发但无法消费";
@@ -1222,3 +1220,16 @@
 "Apply selected presets" = "应用所选预设";
 
 "Write the enabled presets again, then refresh SpringBoard." = "重新写入已开启的预设，然后刷新 SpringBoard。";
+
+
+"Copy full diagnostic report" = "复制完整诊断报告";
+
+"Share full diagnostic report" = "分享完整诊断报告";
+
+"Dynamic profile not resolved yet" = "动态配置尚未解析";
+
+"Not resolved" = "尚未解析";
+
+"File access detail" = "文件访问详情";
+
+"Previous session log" = "上一轮日志";

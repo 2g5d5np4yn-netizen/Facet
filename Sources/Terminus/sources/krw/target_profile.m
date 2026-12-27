@@ -4,8 +4,13 @@
 #import "FacetDynamicOffsets.h"
 #import "grabkernel.h"
 
+#ifndef FACET_DYNAMIC_ONLY
+#define FACET_DYNAMIC_ONLY 0
+#endif
+
 // Exact-build profiles only. A new entry is generated and validated off-device;
 // the app never guesses kernel addresses on an unknown target.
+#if !FACET_DYNAMIC_ONLY
 static const KRWTargetProfile kProfiles[] = {
     {
         .identifier = "ipad16,1-24B156",
@@ -591,14 +596,19 @@ static const KRWTargetProfile kProfiles[] = {
         .zeroMapCount = 1,
     },
 };
+#endif
 
 static const KRWTargetProfile *KRWStaticProfileFind(NSString *machine, NSString *build) {
+#if FACET_DYNAMIC_ONLY
+    return NULL;
+#else
     for (size_t i = 0; i < sizeof(kProfiles) / sizeof(kProfiles[0]); ++i) {
         const KRWTargetProfile *profile = &kProfiles[i];
         if ([machine isEqualToString:@(profile->machine)] &&
             [build isEqualToString:@(profile->build)]) return profile;
     }
     return NULL;
+#endif
 }
 
 static uint64_t DynamicNumber(NSDictionary *dictionary, NSString *key) {
@@ -663,11 +673,80 @@ static BOOL DynamicPopulateGeometry(KRWTargetProfile *profile, uint32_t family, 
         profile->zeroMapCount = 1;
         return YES;
     }
-    if (family == 1 || family == 4 || family == 5 || family == 6 ||
-        family == 9 || family == 10) {
-        // Generic H16-compatible candidate geometry. These families still
-        // require hardware validation, but a missing static row must not hide
-        // the dynamically derived profile behind "no exact configuration".
+    if (family == 9 || family == 10) {
+        BOOL lateBuild = [build hasPrefix:@"24B"];
+        profile->readSinkLowPlane = 237;
+        profile->readSinkHighPlane = 238;
+        profile->writeLowPlane = lateBuild ? 91 : 93;
+        profile->writeHighPlane = lateBuild ? 92 : 94;
+        if (!lateBuild) {
+            // Cyanide-Terminus beta-1 independently applied real tweaks on
+            // iPhone18,2/24A446 with this H18g carrier route. Facet resolves
+            // every address from the exact kernelcache; only ANE geometry is
+            // shared. The release is hardware evidence for iPhone18,2, not a
+            // blanket validation of H17 or Air.
+            profile->capabilities = common | KRWCapabilityTransientZeroWrite;
+            profile->readPostObjectLinkOffset = 0x2710;
+            profile->readTemplate = "read_template";
+            profile->readTemplateSHA256 =
+                "40105d616b233d7cc629b5ab58f213d419ae00c2840d3d5771ce337b08cb1e24";
+            profile->zeroTemplate = "zero_h18_template";
+            profile->zeroTemplateSize = 81920;
+            profile->zeroTemplateSHA256 =
+                "c12e9328a4a7a0c16a402ad9a9706ba77c3a480853ebaab8f4db116c8747b83d";
+            profile->zeroMapCount = 2;
+        } else {
+            // The 24B caller uses its native sibling carriers. Keep these
+            // distinct from the early H18g route instead of rewriting plane
+            // numbers and assuming the whole parser is identical.
+            profile->capabilities = common | KRWCapabilityNoTargetZero;
+            profile->readPostObjectLinkOffset = 0;
+            profile->readTemplate = family == 9 ? "read_s9_template" : "read_s10_template";
+            profile->readTemplateSHA256 = family == 9
+                ? "87ded250e2962d0ca0831c8c9eb0a189481e6522b9f509feba7fcc4625a0ad91"
+                : "de8938698eaa106637d8082fb6c2e120b5ebad855eec26caf56160d721c0eb7c";
+            profile->zeroTemplate = family == 9 ? "zero_s9_template" : "zero_s10_template";
+            profile->zeroTemplateSize = 65536;
+            profile->zeroTemplateSHA256 = family == 9
+                ? "9c04e4cff00cd8635cbf1cb25544193eb613a52d53461d7d3206fe166ff65cfe"
+                : "28d98dcf58375515988aa6e2bc721af5a4713a29507e1abfa4ad4bdb532ad2fd";
+            profile->zeroMapCount = 1;
+        }
+        return YES;
+    }
+    if (family == 4 || family == 5 || family == 6) {
+        // Exact sibling templates published for H13/H14/H15. The old generic
+        // H16 carrier was both the wrong parser geometry and a panic source.
+        BOOL lateBuild = [build hasPrefix:@"24B"];
+        profile->capabilities = common | KRWCapabilityNoTargetZero;
+        profile->readPostObjectLinkOffset = lateBuild ? 0 : 0x2710;
+        profile->readSinkLowPlane = 237;
+        profile->readSinkHighPlane = 238;
+        profile->writeLowPlane = lateBuild ? 91 : 93;
+        profile->writeHighPlane = lateBuild ? 92 : 94;
+        if (family == 4) {
+            profile->readTemplate = "read_s4_template";
+            profile->readTemplateSHA256 = "33c2fa3e3ec07e7edb7c69f44db9980f0ce341d915b0d82d60f5d037522973a0";
+            profile->zeroTemplate = "zero_s4_template";
+            profile->zeroTemplateSHA256 = "6c23e162d4ac06c92fb962f164aa2db35feaef1a6814e0fc3d024ea2a00fdb0a";
+        } else if (family == 5) {
+            profile->readTemplate = "read_s5_template";
+            profile->readTemplateSHA256 = "ef3ebb89ef0c1b8b6cbd6abbe72ec41566f9999e97697b9d76639006173b27c5";
+            profile->zeroTemplate = "zero_s5_template";
+            profile->zeroTemplateSHA256 = "6b0c943a9b5549ab0fc09b2e74ced549f70cb5cbee89050a6475ea4dada0c8fc";
+        } else {
+            profile->readTemplate = "read_s6_template";
+            profile->readTemplateSHA256 = "51f58675461f9581c129241d1a24dd031802d291e31c96b8470df7eb5407ba9a";
+            profile->zeroTemplate = "zero_s6_template";
+            profile->zeroTemplateSHA256 = "033b23a9b4f4d9cca3fd2621b0ffca87e0aa706f16e91f66a9d2d991206ff931";
+        }
+        profile->zeroTemplateSize = 65536;
+        profile->zeroMapCount = 1;
+        return YES;
+    }
+    if (family == 1) {
+        // H11 has no native s-template in this build. Keep its candidate
+        // geometry, but it is not part of the supported test matrix.
         profile->capabilities = common | KRWCapabilityNoTargetZero;
         profile->readSinkLowPlane = 235;
         profile->readSinkHighPlane = 236;
@@ -736,7 +815,11 @@ static BOOL DynamicProfilesEqual(const KRWTargetProfile *a, const KRWTargetProfi
     return equal;
 }
 
+static NSString *gDynamicProfileLastError = nil;
+
 static const KRWTargetProfile *DynamicProfileFind(NSString *machine, NSString *build) {
+  @synchronized (@"com.huami.facet.dynamic-profile-resolver") {
+    gDynamicProfileLastError = nil;
     static NSMutableDictionary<NSString *, NSValue *> *cache = nil;
     NSString *identifier = [NSString stringWithFormat:@"%@-%@",
         machine.lowercaseString, build.lowercaseString];
@@ -755,27 +838,53 @@ static const KRWTargetProfile *DynamicProfileFind(NSString *machine, NSString *b
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *documentCache = [documents stringByAppendingPathComponent:@"kernelcache"];
     if (![[NSFileManager defaultManager] fileExistsAtPath:url.path]) {
-        if ([[NSFileManager defaultManager] fileExistsAtPath:documentCache]) {
+        NSString *canonical = identifier;
+        if ([machine isEqualToString:@"iPhone18,1"] || [machine isEqualToString:@"iPhone18,2"] ||
+            [machine isEqualToString:@"iPhone18,3"]) {
+            canonical = [NSString stringWithFormat:@"iphone18,3-%@", build.lowercaseString];
+        }
+        NSString *bundled = [[NSBundle mainBundle] pathForResource:
+            [NSString stringWithFormat:@"kernelcache.%@", identifier] ofType:nil];
+        if (!bundled.length && ![canonical isEqualToString:identifier]) {
+            bundled = [[NSBundle mainBundle] pathForResource:
+                [NSString stringWithFormat:@"kernelcache.%@", canonical] ofType:nil];
+        }
+        if (bundled.length) {
+            url = [NSURL fileURLWithPath:bundled];
+        } else if ([[NSFileManager defaultManager] fileExistsAtPath:documentCache]) {
             url = [NSURL fileURLWithPath:documentCache];
         } else if (!grab_kernelcache_for_build_number(build, url.path)) {
-            return NULL;
+            gDynamicProfileLastError = [NSString stringWithFormat:@"kernelcache download failed for %@/%@", machine, build];
         }
     }
     NSError *error = nil;
-    NSDictionary *evaluated = FacetXPFEvaluateKernelcache(url.path, &error);
-    NSDictionary *derived = evaluated[@"terminusProfile"];
-    if (!derived) {
-        NSLog(@"KRW dynamic profile unavailable %@: %@", identifier,
-              error.localizedDescription ?: evaluated[@"terminusProfileError"] ?: @"missing profile");
-        return NULL;
+    NSDictionary *evaluated = nil;
+    NSDictionary *derived = nil;
+    if ([[NSFileManager defaultManager] fileExistsAtPath:url.path]) {
+        evaluated = FacetXPFEvaluateKernelcache(url.path, &error);
+        derived = evaluated[@"terminusProfile"];
     }
-    uint32_t family = DynamicHWXFamily(machine);
     KRWTargetProfile *profile = calloc(1, sizeof(KRWTargetProfile));
     profile->identifier = strdup(identifier.UTF8String);
     profile->machine = strdup(machine.UTF8String);
     profile->build = strdup(build.UTF8String);
+    uint64_t allproc = [evaluated[@"allproc"] unsignedLongLongValue];
+    uint64_t procTaskOffset = [evaluated[@"procStructSize"] unsignedLongLongValue];
+    if (!derived || !allproc || procTaskOffset < 0x100 ||
+        procTaskOffset > 0x2000 || (procTaskOffset & 7)) {
+        NSString *why = error.localizedDescription ?: evaluated[@"terminusProfileError"] ?:
+            (gDynamicProfileLastError ?: @"kernelcache-derived profile/allproc/proc layout unavailable");
+        gDynamicProfileLastError = [NSString stringWithFormat:@"%@: %@", identifier, why];
+        NSLog(@"KRW dynamic profile unavailable %@", gDynamicProfileLastError);
+        free(profile);
+        return NULL;
+    }
+    uint32_t family = DynamicHWXFamily(machine);
     profile->staticKernelBase = DynamicNumber(derived, @"staticKernelBase");
     profile->imageSize = DynamicNumber(derived, @"imageSize");
+    profile->allproc = allproc;
+    profile->procTaskOffset = (uint32_t)procTaskOffset;
+    profile->aneDataBase = DynamicNumber(derived, @"aneDataBase");
     profile->traceRingBase = DynamicNumber(derived, @"traceRingBase");
     profile->traceRingCounter = DynamicNumber(derived, @"traceRingCounter");
     profile->scratchBase = DynamicNumber(derived, @"scratchBase");
@@ -794,11 +903,25 @@ static const KRWTargetProfile *DynamicProfileFind(NSString *machine, NSString *b
     profile->bulkReadAckFlavor = DynamicNumber(derived, @"bulkReadAckFlavor");
     profile->bulkReadAckCount = DynamicNumber(derived, @"bulkReadAckCount");
     if (!DynamicPopulateGeometry(profile, family, build)) {
+        gDynamicProfileLastError = [NSString stringWithFormat:@"%@: no geometry for HWX family %u", identifier, family];
+        free(profile);
+        return NULL;
+    }
+    if (!profile->staticKernelBase || !profile->imageSize ||
+        !profile->traceRingBase || !profile->traceRingCounter ||
+        !profile->scratchBase || profile->scratchSize < 0x3000 ||
+        !profile->textExecBase || !profile->hostVMInfo64ControlBase ||
+        !profile->hostVMInfo64DataBase || !profile->bulkReadControlBase ||
+        !profile->bulkReadDataBase || !profile->bulkReadAckControlBase ||
+        !profile->bulkReadAckDataBase) {
+        gDynamicProfileLastError = [NSString stringWithFormat:
+            @"%@: incomplete kernelcache-derived Terminus profile", identifier];
         free(profile);
         return NULL;
     }
     @synchronized (identifier) { cache[identifier] = [NSValue valueWithPointer:profile]; }
     return profile;
+  }
 }
 
 const KRWTargetProfile *KRWTargetProfileFind(NSString *machine, NSString *build) {
@@ -815,4 +938,8 @@ const KRWTargetProfile *KRWTargetProfileFind(NSString *machine, NSString *build)
 
 NSString *KRWTargetProfileName(const KRWTargetProfile *profile) {
     return profile ? @(profile->identifier) : @"unsupported";
+}
+
+NSString *KRWTargetProfileLastError(void) {
+    return gDynamicProfileLastError ?: @"";
 }

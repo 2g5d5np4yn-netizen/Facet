@@ -242,6 +242,14 @@ static BOOL UsesComposedExactWrite(const KRWTargetProfile *profile) {
         (profile->capabilities & KRWCapabilityTransientZeroWrite) != 0;
 }
 
+static BOOL UsesNativeSiblingZeroCarrier(const KRWTargetProfile *profile) {
+    return profile && profile->zeroMapCount == 1 && profile->zeroTemplate &&
+        strncmp(profile->zeroTemplate, "zero_s", 6) == 0 &&
+        (profile->hwxCPUSubtype == 4 || profile->hwxCPUSubtype == 5 ||
+         profile->hwxCPUSubtype == 6 || profile->hwxCPUSubtype == 9 ||
+         profile->hwxCPUSubtype == 10);
+}
+
 static NSString *ComposedExactWriteRoute(const KRWTargetProfile *profile) {
     return profile && profile->zeroMapCount == 2 ?
         @"h18_zero_max" : @"h12_zero_max";
@@ -938,6 +946,8 @@ static void KSLideLogToContext(void *opaque, const char *message) {
 
 @implementation KRWContext
 
+- (const KRWTargetProfile *)targetProfile { return _profile; }
+
 #pragma mark - Lifecycle and profile
 
 - (instancetype)initWithLogger:(krw_log_block_t)logger {
@@ -1041,11 +1051,20 @@ static void KSLideLogToContext(void *opaque, const char *message) {
 }
 
 - (NSString *)bundledKernelcachePath {
-    NSArray<NSString *> *names = @[
-        [NSString stringWithFormat:@"kernelcache.%@",
-            KRWTargetProfileName(_profile)],
-        @"kernelcache",
-    ];
+    NSString *profileName = KRWTargetProfileName(_profile);
+    NSMutableArray<NSString *> *names = [@[
+        [NSString stringWithFormat:@"kernelcache.%@", profileName],
+    ] mutableCopy];
+    NSString *canonicalName = profileName;
+    if ([profileName hasPrefix:@"iphone18,1-"] || [profileName hasPrefix:@"iphone18,2-"] ||
+        [profileName hasPrefix:@"iphone18,3-"]) {
+        canonicalName = [NSString stringWithFormat:@"iphone18,3-%@",
+            [profileName substringFromIndex:profileName.length - 6].lowercaseString];
+        if (![canonicalName isEqualToString:profileName]) {
+            [names addObject:[NSString stringWithFormat:@"kernelcache.%@", canonicalName]];
+        }
+    }
+    [names addObject:@"kernelcache"];
     for (NSString *name in names) {
         NSString *path = [NSBundle.mainBundle pathForResource:name ofType:nil];
         if (path.length) return path;
@@ -1187,9 +1206,12 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         return nil;
     }
     uint32_t sourceSubtype = Read32(data, 8);
+    BOOL retargetableH18Seed =
+        sourceSubtype == 11 && [name isEqualToString:@"zero_h18_template"];
     if (Read32(data, 0) != 0xbeefface || Read32(data, 4) != 0x80 ||
         !_profile->hwxCPUSubtype ||
-        (sourceSubtype != 7 && sourceSubtype != _profile->hwxCPUSubtype)) {
+        (sourceSubtype != 7 && sourceSubtype != _profile->hwxCPUSubtype &&
+         !retargetableH18Seed)) {
         [self fail:[NSString stringWithFormat:@"template %@ header mismatch", name]
               code:10 error:error];
         return nil;
@@ -1489,7 +1511,6 @@ static void KSLideLogToContext(void *opaque, const char *message) {
             Hex64(slide), Hex64(base)]];
         return YES;
     }
-
     uint64_t scratch = 0;
     uint64_t ringRuntime = 0;
     uint64_t staticScratchEnd = 0;
@@ -1505,6 +1526,11 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         _profile->traceRingBase + 0x18000 > staticTop ||
         _profile->scratchBase < _profile->staticKernelBase ||
         staticScratchEnd > staticTop) {
+        [self emit:[NSString stringWithFormat:
+            @"PINNED_CHECK static=%@ image=%@ top=%@ trace=%@ traceEnd=%@ scratch=%@ scratchEnd=%@",
+            Hex64(_profile->staticKernelBase), Hex64(imageSize), Hex64(staticTop),
+            Hex64(_profile->traceRingBase), Hex64(_profile->traceRingBase + 0x18000),
+            Hex64(_profile->scratchBase), Hex64(staticScratchEnd)]];
         return [self fail:@"pinned kernel addresses outside measured BootKC"
                          code:15 error:error];
     }
@@ -2472,12 +2498,22 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         _profile->zeroMapCount == 1 && !result.exceptionRaised &&
         result.loaded && result.programHandle != 0 &&
         result.numInputs == 8 && result.numOutputs == 1 && !result.loadError;
-    if (!h12Completed &&
+    BOOL h18Completed = _profile->zeroMapCount == 2 &&
+        !result.exceptionRaised && result.loaded && result.programHandle != 0 &&
+        result.numInputs == 10 && result.numOutputs == 1 && !result.loadError;
+    // Native sibling zero graphs complete as live programs with ten inputs.
+    // Accept only that sealed shape; arbitrary loaded=1 is not enough.
+    BOOL nativeCompleted = UsesNativeSiblingZeroCarrier(_profile) &&
+        !result.exceptionRaised && result.loaded && result.programHandle != 0 &&
+        result.numInputs == 10 && result.numOutputs == 1 && !result.loadError;
+    BOOL completed = h12Completed || h18Completed || nativeCompleted;
+    if (!completed &&
         ![self expectedFailResult:result op:@"zero64" error:error]) return NO;
     if (loadResult) *loadResult = result;
     [self emit:[NSString stringWithFormat:
-        @"zero64 issued target=%@ transport=%@ elapsed_ms=%llu",
-        Hex64(address), h12Completed ? @"loaded" : @"post-store-reject",
+        @"zero64 issued target=%@ transport=%@ handle=%llu inputs=%u outputs=%u elapsed_ms=%llu",
+        Hex64(address), completed ? @"loaded" : @"post-store-reject",
+        result.programHandle, result.numInputs, result.numOutputs,
         ElapsedMilliseconds(operationStart)]];
     return YES;
 }
@@ -2565,14 +2601,18 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     BOOL h18Completed = _profile->zeroMapCount == 2 &&
         !result.exceptionRaised && result.loaded && result.programHandle != 0 &&
         result.numInputs == 7 && result.numOutputs == 1;
-    if (!h18Completed &&
+    BOOL nativeCompleted = UsesNativeSiblingZeroCarrier(_profile) &&
+        !result.exceptionRaised && result.loaded && result.programHandle != 0 &&
+        result.numInputs == 7 && result.numOutputs == 1 && !result.loadError;
+    BOOL completed = h18Completed || nativeCompleted;
+    if (!completed &&
         ![self expectedFailResult:result op:@"write64_max" error:error]) return NO;
     if (loadResult) *loadResult = result;
     if (!_suppressLogging) {
         [self emit:[NSString stringWithFormat:
             @"write64_max issued target=%@ value=%@ transport=%@ elapsed_ms=%llu",
             Hex64(address), Hex64(value),
-            h18Completed ? @"loaded" : @"post-store-reject",
+            completed ? @"loaded" : @"post-store-reject",
             ElapsedMilliseconds(operationStart)]];
     }
     return YES;
@@ -3175,7 +3215,11 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         _profile->zeroMapCount == 2 && result &&
         !result.exceptionRaised && result.loaded && result.programHandle != 0 &&
         result.numInputs == 16 && result.numOutputs == 2 && !result.loadError;
-    if (!result || (!h18Completed &&
+    BOOL nativeCompleted = UsesNativeSiblingZeroCarrier(_profile) && result &&
+        !result.exceptionRaised && result.loaded && result.programHandle != 0 &&
+        result.numInputs == 16 && result.numOutputs == 2 && !result.loadError;
+    BOOL completed = h18Completed || nativeCompleted;
+    if (!result || (!completed &&
         ![self expectedFailResult:result op:@"write64_exact" error:error])) {
         _exactScratchReady = NO;
         if (!result && error && !*error) {
@@ -3187,7 +3231,7 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     [self emit:[NSString stringWithFormat:
         @"write64_exact PASS target=%@ value=%@ transport=%@ transient_target_zero=0 controls_ms=%llu carrier_ms=%llu total_ms=%llu",
         Hex64(address), Hex64(value),
-        h18Completed ? @"loaded" : @"post-store-reject", controlsMs, carrierMs,
+        completed ? @"loaded" : @"post-store-reject", controlsMs, carrierMs,
         ElapsedMilliseconds(exactStart)]];
     // Every direct exact invocation borrows the read graph's aux/envelope
     // links for its descriptor vector. Force the next read to republish the
@@ -5620,7 +5664,13 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     }
     uint64_t totalStart = mach_absolute_time();
     uint64_t phaseStart = totalStart;
-    if (![self beginBulkReadSessionWithError:error]) return NO;
+    int beginStatus = krw_kread_bulk_session_begin();
+    if (beginStatus != KRWStatusOK) {
+        if (error) *error = [NSError errorWithDomain:KRWErrorDomain
+            code:beginStatus userInfo:@{NSLocalizedDescriptionKey:
+                krw_last_error() ?: @"bulk session begin failed"}];
+        return NO;
+    }
     uint64_t beginMs = ElapsedMilliseconds(phaseStart);
 
     NSError *operationError = nil;
@@ -5792,10 +5842,12 @@ static void KSLideLogToContext(void *opaque, const char *message) {
 
     phaseStart = mach_absolute_time();
     NSError *endError = nil;
-    BOOL ended = [self endBulkReadSessionWithError:&endError];
+    int endStatus = krw_kread_bulk_session_end();
     uint64_t endMs = ElapsedMilliseconds(phaseStart);
-    if (!ended) {
-        if (error) *error = endError;
+    if (endStatus != KRWStatusOK) {
+        if (error) *error = endError ?: [NSError errorWithDomain:KRWErrorDomain
+            code:endStatus userInfo:@{NSLocalizedDescriptionKey:
+                krw_last_error() ?: @"bulk session end failed"}];
         return NO;
     }
     if (!operationOK) {

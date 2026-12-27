@@ -62,6 +62,7 @@ final class KRWAccessManager: ObservableObject {
     private var waitingForTerminus = false
 
     private var backgroundCleanupInProgress = false
+    private var backgroundEpoch = 0
 
     private init() {}
 
@@ -70,6 +71,42 @@ final class KRWAccessManager: ObservableObject {
     /// bulk session must not remain open across the background transition.
     func prepareForBackground() {
         guard !backgroundCleanupInProgress else { return }
+        backgroundEpoch += 1
+        if TerminusController.shared.retainsSessionInBackground {
+            guard state != .inactive || FacetKRWFileIsPrepared() || TerminusController.shared.phase != .idle else { return }
+            backgroundCleanupInProgress = true
+            busy = true
+            let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Facet.KRW.NativePark") { [weak self] in
+                self?.backgroundCleanupInProgress = false
+            }
+            FacetLog.shared.append("[krw] background: closing native file/bulk sessions and retaining KRW")
+            serialQueue.async { [weak self] in
+                guard let self else {
+                    UIApplication.shared.endBackgroundTask(backgroundTask)
+                    return
+                }
+                if FacetKRWFileIsPrepared() {
+                    _ = FacetKRWFileEnd()
+                } else {
+                    FacetKRWFileParkCarrier()
+                }
+                // Do not run the legacy full H17/H18 deinit here, but do drain
+                // outstanding ANE unloads before iOS suspends the process.
+                let quiesceStatus = krw_transport_quiesce(180_000)
+                DispatchQueue.main.async {
+                    self.cancellables.removeAll()
+                    self.waitingForTerminus = false
+                    self.set(.inactive, quiesceStatus == 0 ?
+                        L("System file access parked for background") :
+                        L("Kernel session parked with a cleanup warning"))
+                    self.runPending(false)
+                    self.busy = false
+                    self.backgroundCleanupInProgress = false
+                    UIApplication.shared.endBackgroundTask(backgroundTask)
+                }
+            }
+            return
+        }
         guard state != .inactive || FacetKRWFileIsPrepared() || TerminusController.shared.phase != .idle else { return }
         backgroundCleanupInProgress = true
         busy = true
@@ -117,12 +154,9 @@ final class KRWAccessManager: ObservableObject {
         guard !state.isActive, state != .initializing else { return }
         cancellables.removeAll()
         waitingForTerminus = false
+        let epoch = backgroundEpoch
         set(.initializing, L("Waiting for Terminus"))
         let controller = TerminusController.shared
-        guard controller.isSupported else {
-            fail(L("Unsupported target"))
-            return
-        }
         controller.$phase
             .receive(on: RunLoop.main)
             .sink { [weak self] phase in
@@ -130,7 +164,7 @@ final class KRWAccessManager: ObservableObject {
                 switch phase {
                 case .ready:
                     self.waitingForTerminus = false
-                    self.runEscape()
+                    self.runEscape(epoch)
                 case .failed(let message):
                     self.waitingForTerminus = false
                     self.fail(L("Terminus init failed") + ": " + message)
@@ -140,7 +174,7 @@ final class KRWAccessManager: ObservableObject {
             }
             .store(in: &cancellables)
         if controller.phase == .ready {
-            runEscape()
+            runEscape(epoch)
         } else {
             waitingForTerminus = true
             controller.initialize()
@@ -200,8 +234,11 @@ final class KRWAccessManager: ObservableObject {
         runPending(false)
     }
 
-    private func runEscape() {
-        queue.async { [weak self] in
+    private func runEscape(_ epoch: Int) {
+        // Use the same queue as background parking and descriptor writes, so
+        // FacetKRWFile state cannot transition between park's prepared check
+        // and its bulk-session close.
+        serialQueue.async { [weak self] in
             FacetKRWFileSetLogHandler { message in
                 Task { @MainActor in FacetLog.shared.append("[krw] " + message) }
             }
@@ -238,6 +275,10 @@ final class KRWAccessManager: ObservableObject {
             close(mobileFD)
             DispatchQueue.main.async {
                 guard let self else { return }
+                guard self.backgroundEpoch == epoch else {
+                    self.runPending(false)
+                    return
+                }
                 self.set(.sandboxEscaped, L("Tokens consumed") + ": \(consumed)")
                 ToolBackendRegistry.shared.backend = KRWSystemToolBackend.shared
                 self.runPending(true)

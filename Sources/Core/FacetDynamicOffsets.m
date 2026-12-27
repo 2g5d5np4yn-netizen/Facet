@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #import "FacetDynamicOffsets.h"
-#import <dlfcn.h>
+#import <sys/sysctl.h>
 #import <xpc/xpc.h>
 
 // Prefix of XPF's public state, through kernelEntry. The bundled Lara XPF
@@ -94,6 +94,66 @@ static FacetMachSegment *FacetSegment(FacetFilesetImage *image, const char *name
     return NULL;
 }
 
+static BOOL FacetScratchBytesAreZero(FacetBlob blob, uint64_t fileoff) {
+    if (fileoff > blob.size || 0x3000 > blob.size - fileoff) return NO;
+    const uint8_t *bytes = blob.bytes + fileoff;
+    for (size_t index = 0; index < 0x3000; ++index) {
+        if (bytes[index] != 0) return NO;
+    }
+    return YES;
+}
+
+static BOOL FacetScratchCandidateValid(FacetBlob blob,
+                                       FacetFilesetImage *images,
+                                       size_t imageCount,
+                                       FacetFilesetImage *kernelImage,
+                                       uint64_t address) {
+    uint64_t end = 0;
+    if (!kernelImage || __builtin_add_overflow(address, 0x3000, &end)) return NO;
+    FacetMachSegment *owner = NULL;
+    FacetFilesetImage *ownerImage = NULL;
+    for (size_t imageIndex = 0; imageIndex < imageCount; ++imageIndex) {
+        FacetFilesetImage *image = &images[imageIndex];
+        for (size_t index = 0; index < image->segmentCount; ++index) {
+            FacetMachSegment *segment = &image->segments[index];
+            uint64_t segmentEnd = 0;
+            if (__builtin_add_overflow(segment->vmaddr, segment->vmsize,
+                                       &segmentEnd) ||
+                address < segment->vmaddr || end > segmentEnd) continue;
+            // A range claimed by two different fileset segments is ambiguous;
+            // fail closed rather than borrowing another image's file offset.
+            if (owner) return NO;
+            owner = segment;
+            ownerImage = image;
+        }
+    }
+    if (owner) {
+        // Scratch must be in a writable data segment, not a text/link-info
+        // range that merely happens to contain zero bytes.
+        if (strcmp(owner->name, "__DATA") && strcmp(owner->name, "__BOOTDATA") &&
+            strcmp(owner->name, "__KLDDATA")) return NO;
+        uint64_t delta = address - owner->vmaddr;
+        if (owner->fileoff > blob.size) return NO;
+        uint64_t fileBytes = delta < owner->filesize
+            ? MIN((uint64_t)0x3000, owner->filesize - delta) : 0;
+        uint64_t fileoff = 0;
+        if (__builtin_add_overflow(owner->fileoff, delta, &fileoff)) return NO;
+        if (fileoff > blob.size || fileBytes > blob.size - fileoff) return NO;
+        for (size_t index = 0; index < fileBytes; ++index) {
+            if (blob.bytes[fileoff + index] != 0) return NO;
+        }
+        // Any remainder is explicitly described as zero-fill by LC_SEGMENT_64.
+        (void)ownerImage;
+        return YES;
+    }
+
+    // The anonymous prelink tail is not covered by an LC_SEGMENT. Accept only
+    // the exact 0x3000 bytes immediately before the kernel's __LINKINFO and
+    // prove both their file bounds and static zero contents.
+    FacetMachSegment *linkinfo = FacetSegment(kernelImage, "__LINKINFO");
+    return linkinfo && end == linkinfo->vmaddr && linkinfo->fileoff >= 0x3000 &&
+        FacetScratchBytesAreZero(blob, linkinfo->fileoff - 0x3000);
+}
 static uint64_t FacetSignExtend(uint64_t value, unsigned bits) {
     uint64_t sign = 1ULL << (bits - 1);
     return (value ^ sign) - sign;
@@ -192,6 +252,7 @@ static NSDictionary *FacetDeriveTerminusProfile(const void *kernel, size_t kerne
     FacetMachSegment *linkinfo = kernelImage ? FacetSegment(kernelImage, "__LINKINFO") : NULL;
     FacetMachSegment *data = kernelImage ? FacetSegment(kernelImage, "__DATA") : NULL;
     FacetMachSegment *graphicsData = graphics ? FacetSegment(graphics, "__DATA") : NULL;
+    FacetMachSegment *aneData = ane ? FacetSegment(ane, "__DATA") : NULL;
     uint64_t hostControl = 0, hostData = 0;
     NSString *hostVariant = nil;
     BOOL valid = kernelImage && graphics && aneCount == 1 && text && exec && linkinfo && data && graphicsData &&
@@ -213,21 +274,61 @@ static NSDictionary *FacetDeriveTerminusProfile(const void *kernel, size_t kerne
     valid = valid && traceCounter == traceRing + 0x18000;
     uint64_t scratch = 0;
     if (valid) {
-        // arm64e.x1 uses the anonymous zero tail immediately before
-        // __LINKINFO; older arm64/arm64e targets use the __DATA tail.
-        scratch = (text->vmaddr == 0xfffffe000700c000ULL)
-            ? linkinfo->vmaddr - 0x3000
-            : data->vmaddr + data->vmsize - 0x3000;
-    }
-    if (valid) {
-        uint64_t scratchFile = data->fileoff + (scratch - data->vmaddr);
-        if (scratchFile + 0x3000 > blob.size) {
-            valid = NO;
+        char machineBuffer[64] = {0};
+        size_t machineSize = sizeof(machineBuffer);
+        if (sysctlbyname("hw.machine", machineBuffer, &machineSize, NULL, 0) != 0) machineBuffer[0] = 0;
+        NSString *machine = [NSString stringWithUTF8String:machineBuffer] ?: @"";
+        NSString *machineOverride = NSProcessInfo.processInfo.environment[@"FACET_DYNAMIC_MACHINE_OVERRIDE"];
+        if (machineOverride.length) machine = machineOverride;
+        char buildBuffer[32] = {0};
+        size_t buildSize = sizeof(buildBuffer);
+        if (sysctlbyname("kern.osversion", buildBuffer, &buildSize, NULL, 0) != 0) buildBuffer[0] = 0;
+        NSString *build = [NSString stringWithUTF8String:buildBuffer] ?: @"";
+        NSString *buildOverride = NSProcessInfo.processInfo.environment[@"FACET_DYNAMIC_BUILD_OVERRIDE"];
+        if (buildOverride.length) build = buildOverride;
+        NSInteger family = 0;
+        if ([machine hasPrefix:@"iPhone11,"] || [machine hasPrefix:@"iPad11,"]) family = 1;
+        else if ([machine hasPrefix:@"iPhone12,"] || [machine hasPrefix:@"iPad12,"]) family = 3;
+        else if ([machine hasPrefix:@"iPhone13,"] || [machine hasPrefix:@"iPad13,"]) family = 4;
+        else if ([machine hasPrefix:@"iPhone14,"] || [machine hasPrefix:@"iPad14,"]) family = 5;
+        else if ([machine hasPrefix:@"iPhone15,"] || [machine hasPrefix:@"iPad15,"]) family = 6;
+        else if ([machine hasPrefix:@"iPhone16,"] || [machine hasPrefix:@"iPad16,"]) family = 7;
+        else if ([machine hasPrefix:@"iPhone17,"] || [machine hasPrefix:@"iPad17,"]) family = 9;
+        else if ([machine hasPrefix:@"iPhone18,"] || [machine hasPrefix:@"iPad18,"]) family = 10;
+        else if ([machine hasPrefix:@"iPhone19,"] || [machine hasPrefix:@"iPad19,"]) family = 11;
+        // These are family/build layout conventions, not device-specific
+        // kernel addresses. Addresses still come from the exact kernelcache.
+        const uint64_t linkTail = linkinfo->vmaddr - 0x3000;
+        const uint64_t traceTail = traceCounter - 0x3000;
+        const uint64_t dataTail = data->vmaddr + data->vmsize - 0x3000;
+        uint64_t preferred = dataTail;
+        BOOL lateBuild = [build hasPrefix:@"24B"];
+        if (family == 9 || family == 10) {
+            preferred = (lateBuild || [machine isEqualToString:@"iPhone18,4"])
+                ? linkTail : traceTail;
+        } else if (family == 11) {
+            preferred = linkTail;
+        } else if (family == 7) {
+            preferred = traceTail;
+        } else if (family == 5) {
+            preferred = traceTail;
+        } else if (family == 4) {
+            preferred = lateBuild ? traceTail : dataTail;
+        } else if (family == 6) {
+            preferred = dataTail;
+        }
+        if (FacetScratchCandidateValid(blob, images, imageCount, kernelImage, preferred)) {
+            scratch = preferred;
         } else {
-            for (size_t offset = 0; offset < 0x3000; offset++) {
-                if (blob.bytes[scratchFile + offset] != 0) { valid = NO; break; }
+            const uint64_t candidates[] = { linkTail, traceTail, dataTail };
+            for (size_t index = 0; index < sizeof(candidates) / sizeof(candidates[0]); index++) {
+                if (FacetScratchCandidateValid(blob, images, imageCount, kernelImage, candidates[index])) {
+                    scratch = candidates[index];
+                    break;
+                }
             }
         }
+        valid = scratch != 0;
     }
     if (!valid) {
         if (error) *error = FacetXPFErr([NSString stringWithFormat:
@@ -244,6 +345,7 @@ static NSDictionary *FacetDeriveTerminusProfile(const void *kernel, size_t kerne
     profile[@"traceRingCounter"] = @(traceCounter);
     profile[@"scratchBase"] = @(scratch);
     profile[@"scratchSize"] = @0x3000;
+    profile[@"aneDataBase"] = @(aneData ? aneData->vmaddr : 0);
     profile[@"textExecBase"] = @(exec->vmaddr);
     profile[@"textExecProbeSize"] = @(MIN(exec->vmsize, (uint64_t)0x100000));
     profile[@"hostVMInfo64ControlBase"] = @(hostControl);
@@ -265,46 +367,39 @@ static NSDictionary *FacetDeriveTerminusProfile(const void *kernel, size_t kerne
 }
 
 
-NSDictionary<NSString *, id> *FacetXPFEvaluateKernelcache(NSString *path, NSError **error) {
-    static void *handle = NULL;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        handle = dlopen("@executable_path/Frameworks/libxpf.dylib", RTLD_NOW | RTLD_LOCAL);
-    });
-    if (!handle) {
-        if (error) *error = FacetXPFErr([NSString stringWithUTF8String:dlerror() ?: "libxpf.dylib not found"]);
-        return nil;
-    }
+// XPF is linked statically into the main executable. Keeping it out of a
+// nested dylib means a distribution-signed app never has to load an ad-hoc
+// framework under Library Validation, which otherwise killed the app as soon
+// as initialization tried to resolve the dynamic kernelcache profile.
+extern int xpf_start_with_kernel_path(const char *, const char *, const char *);
+extern uint64_t xpf_item_resolve(const char *);
+extern xpc_object_t xpf_construct_offset_dictionary(const char **);
+extern void xpf_stop(void);
+extern const char *xpf_get_error(void);
+extern char gXPF[];
 
+NSDictionary<NSString *, id> *FacetXPFEvaluateKernelcache(NSString *path, NSError **error) {
     // Newer XPF accepts optional SPTM/TXM paths; Lara's build ignores the
     // additional arguments, so the same call works for both.
-    int (*start)(const char *, const char *, const char *) = dlsym(handle, "xpf_start_with_kernel_path");
-    uint64_t (*resolve)(const char *) = dlsym(handle, "xpf_item_resolve");
-    xpc_object_t (*construct)(const char **) = dlsym(handle, "xpf_construct_offset_dictionary");
-    void (*stop)(void) = dlsym(handle, "xpf_stop");
-    const char *(*getError)(void) = dlsym(handle, "xpf_get_error");
-    FacetXPFStatePrefix *state = dlsym(handle, "gXPF");
-    if (!start || !resolve || !construct || !stop || !state) {
-        if (error) *error = FacetXPFErr(@"Missing XPF exports");
-        return nil;
-    }
-
-    int rc = start(path.fileSystemRepresentation, NULL, NULL);
+    int rc = xpf_start_with_kernel_path(path.fileSystemRepresentation, NULL, NULL);
     if (rc != 0) {
-        NSString *message = getError ? [NSString stringWithUTF8String:getError() ?: "XPF start failed"] : @"XPF start failed";
+        const char *text = xpf_get_error();
+        NSString *message = text ? [NSString stringWithUTF8String:text] : @"XPF start failed";
         if (error) *error = FacetXPFErr(message);
         return nil;
     }
 
+    FacetXPFStatePrefix *state = (FacetXPFStatePrefix *)gXPF;
     const char *sets[] = {"base", "translation", "struct", NULL};
-    xpc_object_t xdict = construct(sets);
+    xpc_object_t xdict = xpf_construct_offset_dictionary(sets);
     NSDictionary *dictionary = xdict ? (NSDictionary *)xdict : @{};
     NSString *dictionaryError = @"";
-    if (!xdict && getError) {
-        dictionaryError = [NSString stringWithUTF8String:getError() ?: "offset dictionary failed"];
+    if (!xdict) {
+        const char *text = xpf_get_error();
+        dictionaryError = [NSString stringWithUTF8String:text ?: "offset dictionary failed"];
     }
 
-    uint64_t pointerMask = resolve("kernelConstant.pointer_mask");
+    uint64_t pointerMask = xpf_item_resolve("kernelConstant.pointer_mask");
     uint64_t t1sz = 0;
     for (uint64_t value = pointerMask; value; value >>= 1) { t1sz += value & 1; }
 
@@ -316,10 +411,10 @@ NSDictionary<NSString *, id> *FacetXPFEvaluateKernelcache(NSString *path, NSErro
     result[@"osVersion"] = state->osVersion ? @(state->osVersion) : @"";
     result[@"kernelBase"] = @(state->kernelBase);
     result[@"kernelEntry"] = @(state->kernelEntry);
-    result[@"allproc"] = @(resolve("kernelSymbol.allproc"));
-    result[@"kernproc"] = @(resolve("kernelSymbol.kernproc"));
-    result[@"rootvnode"] = @(resolve("kernelSymbol.rootvnode"));
-    result[@"procStructSize"] = @(resolve("kernelStruct.proc.struct_size"));
+    result[@"allproc"] = @(xpf_item_resolve("kernelSymbol.allproc"));
+    result[@"kernproc"] = @(xpf_item_resolve("kernelSymbol.kernproc"));
+    result[@"rootvnode"] = @(xpf_item_resolve("kernelSymbol.rootvnode"));
+    result[@"procStructSize"] = @(xpf_item_resolve("kernelStruct.proc.struct_size"));
     result[@"pointerMask"] = @(pointerMask);
     result[@"t1szBoot"] = @(t1sz);
     result[@"offsetDictionary"] = dictionary;
@@ -333,10 +428,10 @@ NSDictionary<NSString *, id> *FacetXPFEvaluateKernelcache(NSString *path, NSErro
     } else {
         result[@"terminusProfileError"] = profileError.localizedDescription ?: @"unknown";
     }
-    if (getError) {
-        const char *text = getError();
+    {
+        const char *text = xpf_get_error();
         result[@"xpfError"] = text ? @(text) : @"";
     }
-    stop();
+    xpf_stop();
     return result;
 }

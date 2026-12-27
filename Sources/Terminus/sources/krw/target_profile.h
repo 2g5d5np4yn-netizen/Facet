@@ -13,6 +13,11 @@ typedef struct {
     // build, then this profile independently seals the expected static base.
     uint64_t staticKernelBase;
     uint64_t imageSize;
+    // Dynamic allproc from the exact kernelcache. Zero for legacy static
+    // entries, which resolve it separately in the file-access layer.
+    uint64_t allproc;
+    uint32_t procTaskOffset;
+    uint64_t aneDataBase;
     uint64_t traceRingBase;
     uint64_t traceRingCounter;
     uint64_t scratchBase;
@@ -63,5 +68,6 @@ FOUNDATION_EXPORT const KRWTargetProfile *_Nullable
 KRWTargetProfileFind(NSString *machine, NSString *build);
 
 FOUNDATION_EXPORT NSString *KRWTargetProfileName(const KRWTargetProfile *profile);
+FOUNDATION_EXPORT NSString *KRWTargetProfileLastError(void);
 
 NS_ASSUME_NONNULL_END

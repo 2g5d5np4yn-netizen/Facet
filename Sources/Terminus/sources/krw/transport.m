@@ -12,7 +12,15 @@
 static NSString *const KRWTransportErrorDomain = @"com.0xjohnny.krw.transport";
 static const NSUInteger KRWLoadRetryLimit = 5;
 static const NSUInteger KRWPendingUnloadHighWater = 4;
-static const useconds_t KRWLoadRetryDelayUS = 400 * 1000;
+static const useconds_t KRWRetryBackoffUS[5] = {
+    0, 350 * 1000, 900 * 1000, 1700 * 1000, 1700 * 1000
+};
+// aned retains unloaded programs in a short post-unload window. Burst loads
+// (especially proc-walk reads) are refused once roughly 125 models are
+// pending. Pace completed loads like lara-f2 v1.0.10's issue #6 fix.
+static const NSUInteger KRWModelPaceLoadCount = 96;
+static const useconds_t KRWModelPaceUsec = 1600 * 1000;
+static NSUInteger gKRWCompletedModelLoads = 0;
 static const int64_t KRWUnloadDelayNS = 1500 * NSEC_PER_MSEC;
 static const NSTimeInterval KRWLoadAdmissionTimeout = 30.0;
 static const NSTimeInterval KRWCloneLoadTimeout = 60.0;
@@ -453,6 +461,21 @@ static BOOL KRWDirectLoadClonedModel(
     BOOL _started;
 }
 @end
+
+static useconds_t KRWRetryBackoffForAttempt(NSUInteger attempt) {
+    return KRWRetryBackoffUS[MIN(attempt, (NSUInteger)4)];
+}
+
+static void KRWMaybePaceModelLoad(void) {
+    if (gKRWCompletedModelLoads < KRWModelPaceLoadCount) return;
+    KRWAppendLoadJournal([NSString stringWithFormat:
+        @"LOAD_PACING state=begin loads=%lu sleep_ms=%u",
+        (unsigned long)gKRWCompletedModelLoads,
+        (unsigned)KRWModelPaceUsec / 1000]);
+    usleep(KRWModelPaceUsec);
+    gKRWCompletedModelLoads = 0;
+    KRWAppendLoadJournal(@"LOAD_PACING state=done loads_reset=1");
+}
 
 @implementation KRWTransport
 
@@ -1028,8 +1051,14 @@ static BOOL KRWDirectLoadClonedModel(
             @"CLONE_RETRY seq=%lu completed_attempt=%lu next_attempt=%lu delay_ms=%u tag=%@",
             (unsigned long)sequence, (unsigned long)attempt,
             (unsigned long)(attempt + 1),
-            (unsigned int)(KRWLoadRetryDelayUS / 1000), tag]);
-        usleep(KRWLoadRetryDelayUS);
+            (unsigned int)(KRWRetryBackoffForAttempt(attempt) / 1000), tag]);
+        usleep(KRWRetryBackoffForAttempt(attempt));
+        loadConnection = ((id (*)(id, SEL, id, id))objc_msgSend)(
+            _client, connectionSelector, model, options);
+        KRWAppendLoadJournal([NSString stringWithFormat:
+            @"CLONE_RETRY rotate_connection ok=%d seq=%lu tag=%@",
+            loadConnection != nil, (unsigned long)sequence, tag]);
+        if (!loadConnection) break;
     }
     uint64_t loadEnded = mach_continuous_time();
     static mach_timebase_info_data_t timebase;
@@ -1049,6 +1078,7 @@ static BOOL KRWDirectLoadClonedModel(
     result.programHandle = programHandle;
     result.numInputs = numInputs;
     result.numOutputs = numOutputs;
+    if (loaded) ++gKRWCompletedModelLoads;
     KRWAppendLoadJournal([NSString stringWithFormat:
         @"CLONE_END seq=%lu tag=%@ loaded=%d handle=%llu inputs=%u outputs=%u exception=%d error=%@",
         (unsigned long)sequence, tag, loaded, programHandle, numInputs,
@@ -1101,6 +1131,7 @@ static BOOL KRWDirectLoadClonedModel(
         }
         if (![self waitForLoadCapacityWithTimeout:KRWLoadAdmissionTimeout
                                              error:error]) return nil;
+        KRWMaybePaceModelLoad();
         @synchronized (self) {
             if (!data.length || !tag.length) {
                 if (error) *error = KRWTransportError(4,
@@ -1202,8 +1233,8 @@ static BOOL KRWDirectLoadClonedModel(
                     @"RETRY seq=%lu completed_attempt=%lu next_attempt=%lu delay_ms=%u reason=no-ane-resources",
                     (unsigned long)_sequence, (unsigned long)attempt,
                     (unsigned long)(attempt + 1),
-                    (unsigned int)(KRWLoadRetryDelayUS / 1000)]);
-                usleep(KRWLoadRetryDelayUS);
+                    (unsigned int)(KRWRetryBackoffForAttempt(attempt) / 1000)]);
+                usleep(KRWRetryBackoffForAttempt(attempt));
             }
             uint64_t loadEnded = mach_continuous_time();
             static mach_timebase_info_data_t timebase;
@@ -1236,6 +1267,7 @@ static BOOL KRWDirectLoadClonedModel(
                             model, _outputsSelector);
                 }
             }
+            if (loaded) ++gKRWCompletedModelLoads;
             KRWAppendLoadJournal([NSString stringWithFormat:
                 @"END seq=%lu attempts=%lu tag=%@ handle=%llu inputs=%u outputs=%u",
                 (unsigned long)_sequence, (unsigned long)attempts, tag,

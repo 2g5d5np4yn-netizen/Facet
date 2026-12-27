@@ -1,10 +1,13 @@
 #import "krw_internal.h"
 
 #import <mach/mach_time.h>
+#import <sys/sysctl.h>
+#import <sys/time.h>
 
 static KRWContext *gContext;
 static krw_log_block_t gLogger;
 static NSString *gLastError = @"";
+static NSString *const KRWErrorDomain = @"com.0xjohnny.krw";
 static const NSTimeInterval KRWDeinitQuiesceTimeout = 180.0;
 
 static NSRecursiveLock *GlobalLock(void) {
@@ -51,6 +54,71 @@ static int SetError(KRWStatus status, NSString *message) {
         gLogger(gLastError);
     }
     return (int)status;
+}
+
+static NSString *KRWBootIdentity(void) {
+    size_t size = 0;
+    if (sysctlbyname("kern.bootsessionuuid", NULL, &size, NULL, 0) == 0 && size > 1) {
+        NSMutableData *data = [NSMutableData dataWithLength:size];
+        if (sysctlbyname("kern.bootsessionuuid", data.mutableBytes, &size, NULL, 0) == 0) {
+            NSString *session = [NSString stringWithUTF8String:data.bytes];
+            if (session.length) return session;
+        }
+    }
+    struct timeval boot = {0};
+    size = sizeof(boot);
+    if (sysctlbyname("kern.boottime", &boot, &size, NULL, 0) == 0 && boot.tv_sec > 0) {
+        return [NSString stringWithFormat:@"bt-%lld-%06d",
+            (long long)boot.tv_sec, (int)boot.tv_usec];
+    }
+    return @"";
+}
+
+static NSURL *KRWBulkMarkerURL(void) {
+    NSURL *documents = [[[NSFileManager defaultManager]
+        URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+    return [documents URLByAppendingPathComponent:@"krw-bulk-session.open"];
+}
+
+// A process killed with an acknowledged host-statistics session open can
+// poison the next init in the same boot. Fail closed before touching ANE;
+// a boot identity change makes the old marker stale and retryable.
+static BOOL KRWBulkSessionAdmit(NSError **error) {
+    NSURL *url = KRWBulkMarkerURL();
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *boot = KRWBootIdentity();
+    if (!boot.length) {
+        if (error) *error = [NSError errorWithDomain:KRWErrorDomain code:30
+            userInfo:@{NSLocalizedDescriptionKey: @"bulk session boot identity unavailable"}];
+        return NO;
+    }
+    NSString *recorded = [NSString stringWithContentsOfURL:url
+        encoding:NSUTF8StringEncoding error:nil];
+    recorded = [recorded stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (recorded.length && ![recorded isEqualToString:boot]) {
+        NSError *removeError = nil;
+        if (![files removeItemAtURL:url error:&removeError]) {
+            if (error) *error = removeError;
+            return NO;
+        }
+        recorded = @"";
+    }
+    if (recorded.length) {
+        if (error) *error = [NSError errorWithDomain:KRWErrorDomain code:31
+            userInfo:@{NSLocalizedDescriptionKey:
+                @"previous Facet bulk session did not close; reboot before retrying"}];
+        return NO;
+    }
+    NSError *writeError = nil;
+    BOOL written = [boot writeToURL:url atomically:YES
+        encoding:NSUTF8StringEncoding error:&writeError];
+    if (!written && error) *error = writeError;
+    return written;
+}
+
+static void KRWBulkSessionClosed(void) {
+    [NSFileManager.defaultManager removeItemAtURL:KRWBulkMarkerURL() error:nil];
 }
 
 static int ValidateBuffer(uint64_t address,
@@ -272,6 +340,7 @@ int krw_deinit(void) {
                             bulkError.localizedDescription ?:
                                 @"cache-pointer cleanup failed"]);
                 }
+                KRWBulkSessionClosed();
             }
             NSError *quiesceError = nil;
             if (![gContext
@@ -368,8 +437,14 @@ int krw_kread_bulk_session_begin(void) {
             return SetError(KRWStatusInvalidArgument,
                 @"bulk ANE session is unavailable after socket carrier setup");
         }
+        if (gContext.isBulkReadSessionActive) return KRWStatusOK;
         NSError *error = nil;
+        if (!KRWBulkSessionAdmit(&error)) {
+            return SetError(KRWStatusPrimitiveFailed,
+                error.localizedDescription ?: @"stale bulk session check failed");
+        }
         if (![gContext beginBulkReadSessionWithError:&error]) {
+            if (!gContext.isBulkReadSessionActive) KRWBulkSessionClosed();
             return SetError(KRWStatusPrimitiveFailed,
                 error.localizedDescription ?: @"bulk session begin failed");
         }
@@ -401,6 +476,7 @@ int krw_kread_bulk_session_end(void) {
                 error.localizedDescription ?: @"bulk session cleanup failed");
         }
         gLastError = @"";
+        KRWBulkSessionClosed();
         [gContext recordAPIEvent:[NSString stringWithFormat:
             @"KRW_API bulk_session_end PASS elapsed_ms=%llu",
             ElapsedMilliseconds(start)]];

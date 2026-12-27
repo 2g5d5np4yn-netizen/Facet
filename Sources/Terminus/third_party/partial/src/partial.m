@@ -134,11 +134,18 @@
         return err(@"Server did not return a 200 status code!");
     }
 
-    // Check for range support
+    // Some Apple CDN edges honor Range GETs (206) without advertising
+    // Accept-Ranges on HEAD. Probe an actual one-byte range instead of
+    // rejecting a working server solely because the header is absent.
     NSString* range = [response valueForHTTPHeaderField:@"Accept-Ranges"];
     if (![range isEqualToString:@"bytes"]) {
-        log(@"Server does not support range requests!");
-        return err(@"Server does not support range requests!");
+        NSError *probeError = nil;
+        NSData *probe = [self _getBytesInRange:NSMakeRange(0, 1) error:&probeError];
+        if (!probe || probe.length != 1) {
+            log(@"Server does not support range requests: %@", probeError);
+            return probeError ?: err(@"Server does not support range requests!");
+        }
+        log(@"Range support confirmed by 206 probe (Accept-Ranges header absent)");
     }
 
     self->_size = response.expectedContentLength;

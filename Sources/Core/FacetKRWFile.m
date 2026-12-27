@@ -87,10 +87,14 @@ static const unsigned kSandboxSearchLimit = 4096;
 #define kVMMaxProtShift 8
 #define kVMMaxProtMask 0xF00ULL
 
-// Terminus Duo pointer encoding.
+// Terminus Duo pointer encoding. Classic 39-bit targets (including H17) are
+// selected from the running kernel base rather than rejected by Duo-only
+// heap range checks.
 static const uint64_t kVAMask = 0x3ffffffffffULL;
 static const uint64_t kVASign = 0x20000000000ULL;
 static const uint64_t kTagMask = 0x0f00000000000000ULL;
+static const uint64_t kClassicVAMask = 0x7fffffffffULL;
+static const uint64_t kClassicVASign = 0x4000000000ULL;
 
 static FacetKRWFileLogBlock gLogHandler;
 static NSString *gLastError;
@@ -101,6 +105,9 @@ static uint64_t gOurProc;
 static uint64_t gOurTask;
 static uint64_t gTaskMapAddress;
 static uint32_t gProcTaskOffset = kProcTask;
+static uint64_t gCachedDynamicAllProc = 0;
+static uint32_t gCachedDynamicProcTask = 0;
+static NSLock *gDynamicCacheLock = nil;
 
 static void FacetLog(NSString *format, ...) __attribute__((format(NSString, 1, 2)));
 // Every step is also appended to a durable on-disk log: when the kernel
@@ -140,17 +147,42 @@ static void FacetSetError(NSString *format, ...) {
     NSLog(@"[FacetKRWFile] error: %@", gLastError);
 }
 
+static BOOL FacetUsesClassicVA(void) {
+    static int classic = -1;
+    if (classic < 0) {
+        uint64_t base = krw_info().kernelBase;
+        classic = base &&
+            (base & 0xffffff0000000000ULL) == 0xffffff0000000000ULL;
+    }
+    return classic == 1;
+}
+
+static uint64_t FacetVAMask(void) {
+    return FacetUsesClassicVA() ? kClassicVAMask : kVAMask;
+}
+
+static uint64_t FacetVASign(void) {
+    return FacetUsesClassicVA() ? kClassicVASign : kVASign;
+}
+
 static uint64_t FacetCanonicalize(uint64_t value) {
-    value &= kVAMask;
-    if (value & kVASign) value |= ~kVAMask;
+    uint64_t mask = FacetVAMask();
+    uint64_t sign = FacetVASign();
+    value &= mask;
+    if (value & sign) value |= ~mask;
     return value;
 }
 
 static BOOL FacetIsKernelPointer(uint64_t value) {
     if (!value) return NO;
-    uint64_t normalized = value | kTagMask;
+    uint64_t canonical = FacetCanonicalize(value);
+    if (FacetUsesClassicVA()) {
+        return (canonical & 0xffff000000000000ULL) == 0xffff000000000000ULL &&
+            (canonical & kClassicVASign) != 0;
+    }
+    uint64_t normalized = canonical | kTagMask;
     return (normalized & 0xffff800000000000ULL) == 0xffff800000000000ULL &&
-        (value & kVASign) != 0;
+        (canonical & kVASign) != 0;
 }
 
 // Heap objects (task, proc, vm_map, ucred, label, sandbox) live in the kernel
@@ -158,7 +190,14 @@ static BOOL FacetIsKernelPointer(uint64_t value) {
 // into a read of the kernel text/SPTM physical aperture.
 static BOOL FacetIsHeapPointer(uint64_t value) {
     if (!FacetIsKernelPointer(value)) return NO;
-    uint64_t normalized = value | kTagMask;
+    uint64_t canonical = FacetCanonicalize(value);
+    if (FacetUsesClassicVA()) {
+        // Match Terminus RemoteCall's moving 39-bit zone-map candidate range.
+        // The proc/fd/vnode/sandbox chain checks below remain authoritative.
+        uint64_t top = canonical >> 32;
+        return top >= 0xffffffc0ULL && top <= 0xfffffff0ULL;
+    }
+    uint64_t normalized = canonical | kTagMask;
     return normalized >= 0xfffffe1000000000ULL &&
         normalized < 0xfffffe4000000000ULL;
 }
@@ -170,10 +209,12 @@ static uint64_t FacetPointerForAccess(uint64_t raw) {
 
     // SPTM may store a pointer with an SMR-style transform instead of a plain
     // PAC-tagged pointer. This mirrors Terminus's RCDecodeSMRPointer.
-    uint64_t value = raw & kVAMask;
-    if ((value & kVASign) == 0) {
+    uint64_t mask = FacetVAMask();
+    uint64_t sign = FacetVASign();
+    uint64_t value = raw & mask;
+    if ((value & sign) == 0) {
         if (!value) return simple;
-        value = (value & ~0x3fffULL & ~kVASign) | kVASign;
+        value = (value & ~0x3fffULL & ~sign) | sign;
     } else {
         value &= ~0x1fULL;
     }
@@ -270,13 +311,40 @@ static int FacetKMax64(uint64_t address, uint64_t value) {
         : krw_kmax64(address, value);
 }
 
+static uint64_t FacetCachedDynamicAllProc(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ gDynamicCacheLock = [NSLock new]; });
+    [gDynamicCacheLock lock];
+    uint64_t value = gCachedDynamicAllProc;
+    [gDynamicCacheLock unlock];
+    return value;
+}
+
 static uint64_t FacetAllProcAddress(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ gDynamicCacheLock = [NSLock new]; });
+    [gDynamicCacheLock lock];
+    if (gCachedDynamicAllProc) {
+        uint64_t cached = gCachedDynamicAllProc;
+        [gDynamicCacheLock unlock];
+        return cached;
+    }
+    [gDynamicCacheLock unlock];
     // Resolve from the exact cache downloaded by Terminus. The current target
     // retains its old fallback; every other target must prove its own dynamic
     // address and proc-layout fingerprint instead of borrowing 24A446.
     NSString *machine = FacetSysctlString("hw.machine");
     NSString *build = FacetSysctlString("kern.osversion");
     const KRWTargetProfile *profile = KRWTargetProfileFind(machine, build);
+    if (profile && profile->allproc && profile->allproc >= 0xfffffe0000000000ULL) {
+        [gDynamicCacheLock lock];
+        gCachedDynamicAllProc = profile->allproc;
+        gCachedDynamicProcTask = profile->procTaskOffset;
+        if (profile->procTaskOffset >= 0x100) gProcTaskOffset = profile->procTaskOffset;
+        [gDynamicCacheLock unlock];
+        FacetLog(@"allproc source=dynamic-profile value=0x%llx", profile->allproc);
+        return profile->allproc;
+    }
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     NSString *cacheName = profile ? [NSString stringWithFormat:@"kernelcache.%s.im4p", profile->identifier] : nil;
@@ -292,7 +360,11 @@ static uint64_t FacetAllProcAddress(void) {
         uint64_t allproc = [result[@"allproc"] unsignedLongLongValue];
         uint64_t procSize = [result[@"procStructSize"] unsignedLongLongValue];
         if (allproc && procSize >= 0x100 && procSize <= 0x2000 && !(procSize & 7)) {
+            [gDynamicCacheLock lock];
+            gCachedDynamicAllProc = allproc;
+            gCachedDynamicProcTask = (uint32_t)procSize;
             gProcTaskOffset = (uint32_t)procSize;
+            [gDynamicCacheLock unlock];
             FacetLog(@"allproc source=XPF value=0x%llx proc/task offset=0x%llx path=%@",
                      allproc, procSize, path);
             return allproc;
@@ -304,6 +376,11 @@ static uint64_t FacetAllProcAddress(void) {
     BOOL fallbackAllowed = [build isEqualToString:@"24A446"] &&
         ([machine isEqualToString:@"iPhone19,7"] || [machine isEqualToString:@"iPhone19,2"]);
     if (fallbackAllowed) {
+        [gDynamicCacheLock lock];
+        gCachedDynamicAllProc = kAllProcStatic;
+        gCachedDynamicProcTask = kProcTask;
+        gProcTaskOffset = kProcTask;
+        [gDynamicCacheLock unlock];
         FacetLog(@"allproc source=fallback value=0x%llx", kAllProcStatic);
         return kAllProcStatic;
     }
@@ -343,7 +420,13 @@ static void FacetValidateTaskChain(void) {
         FacetLog(@"task validation: first thread unavailable");
         return;
     }
-    if (!FacetReadPointer(firstThread + 0x428, &tro)) {
+    // Cyanide's exact iPhone18,x/24A446 table places thread_t_ro at 0x420;
+    // retain the Duo 0x428 diagnostic layout for other targets.
+    NSString *machine = FacetSysctlString("hw.machine");
+    NSString *build = FacetSysctlString("kern.osversion");
+    uint32_t threadROOffset = [machine hasPrefix:@"iPhone18,"] &&
+        [build isEqualToString:@"24A446"] ? 0x420 : 0x428;
+    if (!FacetReadPointer(firstThread + threadROOffset, &tro)) {
         FacetLog(@"task validation: thread_ro unavailable");
         return;
     }
@@ -375,6 +458,10 @@ static uint64_t FacetSandboxDecodePointer(uint64_t raw) {
     if (!raw) return 0;
     uint64_t decoded = FacetPointerForAccess(raw);
     if (FacetIsKernelPointer(decoded)) return decoded;
+    if (FacetUsesClassicVA()) {
+        uint64_t forced = FacetCanonicalize(raw | 0xffffff8000000000ULL);
+        return FacetIsKernelPointer(forced) ? forced : 0;
+    }
     uint64_t forced = raw | 0xf0ff800000000000ULL;
     if (FacetIsKernelPointer(forced)) return forced;
     return 0;
@@ -620,9 +707,14 @@ FacetKRWIssueSandboxTokens(NSArray<NSString *> *paths,
 FOUNDATION_EXPORT void FacetKRWFileParkCarrier(void) {
     KRWInfo info = krw_info();
     if (info.kernelSlide == 0) return;
+    uint64_t allproc = FacetCachedDynamicAllProc();
+    if (!allproc) {
+        FacetLog(@"carrier park skipped: dynamic allproc not resolved yet");
+        return;
+    }
     uint64_t sink = 0;
     for (unsigned i = 0; i < 2; i++) {
-        if (krw_kreadbuf(FacetAllProcAddress() + info.kernelSlide, &sink, sizeof(sink)) != KRWStatusOK) break;
+        if (krw_kreadbuf(allproc + info.kernelSlide, &sink, sizeof(sink)) != KRWStatusOK) break;
     }
     FacetLog(@"carrier parked on all_proc");
 }

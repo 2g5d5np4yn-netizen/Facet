@@ -877,7 +877,6 @@
 "Kernel slide" = "核心偏移";
 "Last error" = "最近錯誤";
 "Low Power Mode" = "低耗電模式";
-"No exact Terminus profile for this device/build" = "此裝置/系統版本沒有精確的 Terminus 設定檔";
 "No matching events" = "目前沒有符合條件的事件";
 "Nominal" = "正常";
 "Normal power" = "一般供電";
@@ -1063,7 +1062,6 @@
 "Inactive" = "未啟用";
 "System file access active" = "系統檔案存取已啟用";
 "Waiting for Terminus" = "等待 Terminus";
-"Unsupported target" = "不支援的裝置/系統";
 "Terminus init failed" = "Terminus 初始化失敗";
 "Tokens consumed" = "已使用權杖";
 "sandbox tokens were issued but none could be consumed" = "權杖已簽發但無法使用";
@@ -1222,3 +1220,16 @@
 "Apply selected presets" = "套用所選預設";
 
 "Write the enabled presets again, then refresh SpringBoard." = "重新寫入已開啟的預設，然後重新整理 SpringBoard。";
+
+
+"Copy full diagnostic report" = "複製完整診斷報告";
+
+"Share full diagnostic report" = "分享完整診斷報告";
+
+"Dynamic profile not resolved yet" = "動態配置尚未解析";
+
+"Not resolved" = "尚未解析";
+
+"File access detail" = "檔案存取詳情";
+
+"Previous session log" = "上一輪日誌";

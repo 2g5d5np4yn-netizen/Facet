@@ -1,50 +1,157 @@
-# Facet 0.3.0 group test
+# 群测说明（照着做就行）
 
-Package: `Facet-0.3.0-group-test.ipa` (unsigned arm64e; install with
-TrollStore/AltStore/Sideloadly). This is a test package only; no GitHub Release
-or pushed tag is required.
+测试包：`Facet-0.3.0-group-test.ipa`
 
-## Coverage being tested
+本包 build：`20261227T052210Z-1dee8c9`
+SHA-256：`caf707333718006f5ad1e8bf581d34d096e2c538819937cddd1fd963f0bf6921`
 
-- iOS/iPadOS 27.0–27.2.1.
-- Dynamic profile generation for A13–A20 ANE families, including iPhone Air
-  (H18), iPhone 17 (H17), and older H13/H14/H15 devices.
-- Existing geometry: H12/H16/H18g. Generic candidate geometry: H13/H14/H15/
-  H17/H18. Candidate does not mean hardware-validated yet.
-- First activation may need network access to download the exact kernelcache.
+这次是内部测试。不要发到公开群，不要公开转发。
 
-## Test flow (one device at a time)
+## 开始前先看
 
-1. Install/open Facet and go to **Desktop Material & UI Presets**.
-2. Wait for system file access. If it fails, record the exact message; do not
-   repeatedly retry many times in a row.
-3. Start with only **Clear App Switcher Blur**. Tap **Apply**, wait for every
-   write to finish, then tap **Refresh SpringBoard**.
-4. Check the app switcher. On the next reload, tap Apply manually again if the
-   page-cache change needs to be refreshed.
-5. If that works, test **Clear Control Center Background** separately.
-6. Font testers: replace SFUI first, then PingFang separately. Keep the original
-   backups. Lock-screen font reloading now targets chronod/PosterBoard too.
-7. Test backgrounding Facet once during activation and once after Apply.
-   Report any full kernel panic separately from a normal SpringBoard refresh.
+1. 用备用手机测，不要拿日常主力机。
+2. 装完打开 Facet。
+3. 进入 **Tools → Kernel console**。
+4. 点一次 **“复制完整诊断报告”**，看最上面有没有类似这一行：
 
-Do not enable many presets on the first run. The goal is to isolate ANE/profile
-problems from individual material-payload problems.
+```text
+Facet: 0.3.0 (20261226T185824Z-1dee8c9)
+```
 
-## Report template
+括号里的东西必须是你这次测试包的版本。没有这一行、或者数字不一样，说明你装的是旧包，删掉重装。
 
-- Device identifier (example: iPhone18,4):
-- Marketing name (example: iPhone Air):
-- iOS version and build (example: 27.0.1 / 24A446):
-- Dynamic profile initialized: yes/no
-- File-layout check passed: yes/no
-- Clear App Switcher Blur: works/no effect/failed/panic
-- Clear Control Center Background: works/no effect/failed/panic
-- Font test (if any): works/no effect/failed/panic
-- Background test: normal/panic
-- Exact error message and `Documents/Terminus.log`:
-- Panic time and latest `panic-full-*.ips` (if any):
+---
 
-A device that initializes but has no material effect is useful evidence: it
-usually means the ANE/file-write path works and the iOS 27 material consumer or
-payload still needs adjustment.
+## 测试步骤，按顺序做
+
+### 第一步：初始化
+
+1. 在 **Kernel console** 页面。
+2. 点一次 **Initialize kernel read/write**。
+3. 等它结束，不要连续点很多次。
+4. 看结果：
+   - 显示 **内核读写已就绪** = 这一步成功。
+   - 显示一行错误 = 保存错误原文，不要一直重试。
+
+### 第二步：切后台等两分钟（重要）
+
+1. 如果第一步成功了，什么都别点。
+2. 按 Home 键回到桌面，或者切到别的 App。
+3. **等 2 分钟。**
+4. 再回到 Facet。
+5. 记录结果：
+   - 正常回来 = 通过。
+   - App 自己退出了 = 记录。
+   - 手机黑屏、白苹果、自己重启了 = **panic**，按下面“崩溃后怎么发日志”做。
+
+### 第三步：只测一个材质
+
+1. 回到工具列表，打开 **Desktop Material & UI Presets**。
+2. 等页面提示系统文件访问已开启。
+3. **只打开一个开关**：`Clear App Switcher Blur`（清除多任务背景模糊）。
+4. 点页面下面的 **Apply**。
+5. 等写入结束，再点 **Refresh SpringBoard**。
+6. 打开多任务界面看有没有变化。
+7. 记录：
+   - 有变化
+   - 没变化
+   - 报错
+   - 手机重启
+
+先别一次开很多个开关。一次只测一个。
+
+### 第四步：字体（愿意测才做）
+
+1. 打开 **System Font Replacement**。
+2. 先只换 `SFUI`（西文字体），点应用。
+3. 看中文和英文有没有正常显示。
+4. 测完点 Restore Default Fonts 恢复。
+5. 有 PingFang 测试才单独再测中文，别一次换多个。
+
+---
+
+## 崩溃后怎么发日志（重点）
+
+如果手机自己重启了：
+
+1. 等手机完全开机、解锁。
+2. **打开 Facet 一次。**
+3. 打开后**不要点 Initialize，不要点 Apply，不要点任何开关。**
+4. 马上进 **Tools → Kernel console**。
+5. 点 **“复制完整诊断报告”**。
+6. 把复制出来的整段文字存到备忘录或文件里，发给负责人。
+
+这份报告最后会有一段：
+
+```text
+=== Previous session log (before this launch) ===
+```
+
+这里就是崩溃前那一轮的记录，必须一起发。
+
+### 还要发 panic 文件
+
+手机重启后，在手机上这样找：
+
+1. 打开 **Settings（设置）**。
+2. 进入 **Privacy & Security（隐私与安全性）**。
+3. 进入 **Analytics & Improvements（分析与改进）**。
+4. 进入 **Analytics Data（分析数据）**。
+5. 找最新一份名字像这样的文件：
+
+```text
+panic-full-2026-12-27-024451.0002.ips
+```
+
+6. 点开它，点分享，存到“文件”，然后把整个文件发给负责人。
+
+注意：
+
+- **`panic-full-...ips` 才是手机重启的日志。**
+- `Facet-...ips` 是 App 自己闪退的日志，不是同一个东西，但也可以一起发。
+- 不要只发截图，尽量发原始文件。
+- 如果一打开 Facet 手机又重启，打不开 App，就直接只发 `panic-full` 文件，并说明“打不开 Facet”。
+
+---
+
+## 最后发给负责人的内容
+
+复制下面这段，填好再发：
+
+```text
+手机型号：
+iOS 版本 / Build：
+测试包版本（诊断报告第一行括号里那个）：
+用的是 TrollStore / AltStore / Sideloadly：
+
+第一步 初始化：成功 / 失败（错误原文）
+第二步 切后台 2 分钟：正常 / App 退出 / 手机重启
+第三步 Clear App Switcher Blur：有变化 / 没变化 / 失败 / 手机重启
+第四步 字体：测了 / 没测；结果：
+崩溃前最后做了什么：
+崩溃时间：
+
+附件：
+1. 完整诊断报告文字（必须带 Previous session log）
+2. panic-full 文件（如果手机重启）
+3. Facet 的 .ips 文件（如果 App 自己闪退）
+```
+
+## 最容易犯错的地方
+
+- 装的还是旧包 → 先看最上面的版本号。
+- 一次开很多个开关 → 一次只测一个。
+- 手机重启后先点 Apply 再看日志 → 不要点，先复制诊断报告。
+- 只发一张截图 → 要发完整报告文字和 panic 文件。
+- 把“初始化成功”当成“功能一定生效” → 分开记录：初始化是否成功，功能是否有变化。
+- 出错后一直点重试 → 停手，重启手机，发日志。
+
+
+## 本测试包 H17/H18：非 lara 原生 Terminus 路径
+
+- 本包**不使用 lara 后端**。旧的 `Terminus-lara.log` 只是历史诊断，不代表本包走了 lara。
+- iPhone16（H17）、iPhone17 / Air（H18）的地址仍由本机精确 kernelcache 动态解析，不借用另一台机器的固定地址。
+- 27.0 / 27.0.1 使用 Cyanide-Terminus beta-1 的 H18g 原生 carrier 路线；27.1–27.2.1 保留独立的 `read_s9/s10`、`zero_s9/s10` carrier。两条路线不要混为一谈。
+- 点 **Initialize kernel read/write** 后，本包会先在专用 scratch 里做真实的“读 → 写 → 读回 → 恢复”验证，通过才显示“内核读写已就绪”。这不等于所有机型或所有工具都已真机验证。
+- Cyanide 的公开测试只覆盖 iPhone18,2 / 24A446（iPhone 17 Pro Max）。H17、Air 和 24B 原生 carrier 仍需志愿者验证；先初始化并切后台两分钟，再做一次文件读取，最后才做单项写入。
+- 初始化或后台阶段也可能重启。若出现 panic，不要连续重试，先保存完整诊断和最新 `panic-full`。

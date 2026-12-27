@@ -197,10 +197,8 @@ final class KRWFileSelfTest {
         }
         append("Terminus init requested")
         let controller = TerminusController.shared
-        guard controller.isSupported else {
-            finish("unsupported target", controller: controller)
-            return
-        }
+        // profileName resolves asynchronously in initialize(); a nil value at
+        // launch is not an unsupported target.
         controller.$phase
             .receive(on: RunLoop.main)
             .sink { [weak self] phase in

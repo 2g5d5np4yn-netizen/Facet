@@ -25,20 +25,14 @@ if [ ! -d "$APP_PATH" ]; then
   echo "error: $APP_PATH not found" >&2
   exit 1
 fi
-if [ ! -f Vendor/XPF/libxpf.dylib ]; then
-  echo "error: Vendor/XPF/libxpf.dylib is missing" >&2
+if [ ! -f Vendor/XPF/libxpf.a ]; then
+  echo "error: Vendor/XPF/libxpf.a is missing" >&2
   exit 1
-fi
-mkdir -p "$APP_PATH/Frameworks"
-ditto Vendor/XPF/libxpf.dylib "$APP_PATH/Frameworks/libxpf.dylib"
-chmod 0755 "$APP_PATH/Frameworks/libxpf.dylib"
-# Keep the nested parser ad-hoc signed; the outer IPA remains unsigned for the
-# user's preferred sideloading/signing flow.
-if command -v ldid >/dev/null 2>&1; then
-  ldid -S "$APP_PATH/Frameworks/libxpf.dylib"
 fi
 
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD 2>/dev/null || echo nogit)"
+/usr/libexec/PlistBuddy -c "Add :FacetBuildStamp string $STAMP" "$APP_PATH/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :FacetBuildStamp $STAMP" "$APP_PATH/Info.plist"
 IPA_OUT="$PWD/build/Facet-${VERSION}.ipa"
 IPA_LATEST="$PWD/build/Facet.ipa"
 STAGE=$(mktemp -d -t facet-ipa)

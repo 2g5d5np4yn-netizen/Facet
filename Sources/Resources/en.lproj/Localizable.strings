@@ -875,7 +875,6 @@
 "Kernel slide" = "Kernel slide";
 "Last error" = "Last error";
 "Low Power Mode" = "Low Power Mode";
-"No exact Terminus profile for this device/build" = "No exact Terminus profile for this device/build";
 "No matching events" = "No matching events";
 "Nominal" = "Nominal";
 "Normal power" = "Normal power";
@@ -1061,7 +1060,6 @@
 "Inactive" = "Inactive";
 "System file access active" = "System file access active";
 "Waiting for Terminus" = "Waiting for Terminus";
-"Unsupported target" = "Unsupported target";
 "Terminus init failed" = "Terminus init failed";
 "Tokens consumed" = "Tokens consumed";
 "sandbox tokens were issued but none could be consumed" = "sandbox tokens were issued but none could be consumed";
@@ -1220,3 +1218,15 @@
 "Apply selected presets" = "Apply selected presets";
 
 "Write the enabled presets again, then refresh SpringBoard." = "Write the enabled presets again, then refresh SpringBoard.";
+
+"Copy full diagnostic report" = "Copy full diagnostic report";
+
+"Share full diagnostic report" = "Share full diagnostic report";
+
+"Dynamic profile not resolved yet" = "Dynamic profile not resolved yet";
+
+"Not resolved" = "Not resolved";
+
+"File access detail" = "File access detail";
+
+"Previous session log" = "Previous session log";

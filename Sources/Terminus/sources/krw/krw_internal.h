@@ -1,5 +1,6 @@
 #import "krw.h"
 #import "transport.h"
+#import "target_profile.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -39,6 +40,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) uint64_t reversibleScratchBase;
 @property(nonatomic, readonly) size_t reversibleScratchSize;
 @property(nonatomic, readonly) BOOL prefersBulkProof;
+- (const KRWTargetProfile *)targetProfile;
 
 - (void)recordAPIEvent:(NSString *)line;
 - (BOOL)teardownWithError:(NSError **)error;

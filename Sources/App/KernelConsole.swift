@@ -48,21 +48,37 @@ struct KernelConsole: View {
         return "\(device.systemName) \(device.systemVersion)"
     }
 
-    private var report: String {
+    private var diagnosticReport: String {
         var lines = [kernel.title, kernel.version, systemVersion,
+                     "Facet: \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") (\(Bundle.main.object(forInfoDictionaryKey: "FacetBuildStamp") as? String ?? "unstamped"))",
                      "\(L("Terminus target")): \(terminus.targetLine)",
-                     "\(L("Terminus profile")): \(terminus.profileName ?? L("Unsupported"))",
-                     "\(L("Terminus status")): \(terminus.statusText)"]
+                     "\(L("Terminus profile")): \(terminus.profileName ?? L("Not resolved"))",
+                     "\(L("Terminus status")): \(terminus.statusText)",
+                     "\(L("File access")): \(krwAccess.state.label)",
+                     "\(L("Activate on launch")): \(UserDefaults.standard.bool(forKey: KRWAccessManager.autoActivateKey))"]
         if let info = terminus.info {
             lines.append("\(L("Kernel base")): \(hex(info.kernelBase))")
             lines.append("\(L("Kernel slide")): \(hex(info.kernelSlide))")
             lines.append("\(L("Capabilities")): \(String(format: "0x%llx", info.capabilities))")
         }
-        if !terminus.lastError.isEmpty {
-            lines.append("\(L("Last error")): \(terminus.lastError)")
-        }
+        if !terminus.lastError.isEmpty { lines.append("\(L("Last error")): \(terminus.lastError)") }
+        if !krwAccess.lastMessage.isEmpty { lines.append("\(L("File access detail")): \(krwAccess.lastMessage)") }
         lines.append(L("Kernel console events"))
-        return (lines + visible.map(\.line)).joined(separator: "\n")
+        lines.append(contentsOf: entries.map(\.line))
+        if !terminus.previousSessionLog.isEmpty {
+            lines.append("=== \(L("Previous session log")) ===")
+            let previousLines = terminus.previousSessionLog.split(separator: "\n").suffix(240)
+            lines.append(contentsOf: previousLines.map(String.init))
+        }
+        var laraLog = ""
+        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+           let text = try? String(contentsOf: docs.appendingPathComponent("Terminus-lara.log"), encoding: .utf8),
+           !text.isEmpty {
+            laraLog = text
+            lines.append("=== legacy lara diagnostic log (not used by this build) ===")
+            lines.append(contentsOf: text.split(separator: "\n").suffix(120).map(String.init))
+        }
+        return lines.joined(separator: "\n")
     }
 
     var body: some View {
@@ -91,7 +107,7 @@ struct KernelConsole: View {
 
             Section {
                 LabeledContent(L("Terminus target"), value: terminus.targetLine)
-                LabeledContent(L("Terminus profile"), value: terminus.profileName ?? L("Unsupported"))
+                LabeledContent(L("Terminus profile"), value: terminus.profileName ?? L("Not resolved"))
                 LabeledContent(L("Terminus status"), value: terminus.statusText)
                 if let info = terminus.info {
                     LabeledContent(L("Kernel base"), value: hex(info.kernelBase))
@@ -120,6 +136,11 @@ struct KernelConsole: View {
                     Label(L("Run read/write probe"), systemImage: "checkmark.shield")
                 }
                 .disabled(!terminus.canProbe)
+                Button {
+                    UIPasteboard.general.string = diagnosticReport
+                } label: {
+                    Label(L("Copy full diagnostic report"), systemImage: "doc.on.doc")
+                }
                 Button(role: .destructive) {
                     terminus.shutdown()
                 } label: {
@@ -191,7 +212,12 @@ struct KernelConsole: View {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button(action: snapshot) { Label(L("Capture snapshot"), systemImage: "arrow.clockwise") }
                 Menu {
-                    ShareLink(item: report) { Label(L("Share filtered report"), systemImage: "square.and.arrow.up") }
+                    Button {
+                        UIPasteboard.general.string = diagnosticReport
+                    } label: {
+                        Label(L("Copy full diagnostic report"), systemImage: "doc.on.doc")
+                    }
+                    ShareLink(item: diagnosticReport) { Label(L("Share full diagnostic report"), systemImage: "square.and.arrow.up") }
                     Button(role: .destructive) { entries.removeAll() } label: {
                         Label(L("Clear events"), systemImage: "trash")
                     }.disabled(entries.isEmpty)
