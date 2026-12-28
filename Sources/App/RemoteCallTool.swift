@@ -7,6 +7,7 @@
 import SwiftUI
 
 struct RemoteCallTool: View {
+    @ObservedObject private var terminus = TerminusController.shared
     @State private var running = false
     @State private var status = ""
     @State private var log: [String] = []
@@ -22,154 +23,221 @@ struct RemoteCallTool: View {
         ("GPU Time", 9), ("Memory Bandwidth", 10),
     ]
 
+    private var readyForRemoteCall: Bool {
+        terminus.phase == .ready && terminus.carrierName == "socket"
+    }
+
+    private var blockedReason: String? {
+        if terminus.phase == .ready {
+            if terminus.carrierName == "socket" { return nil }
+            return L("This device did not resolve the 42-bit socket carrier. RemoteCall is unavailable; file and sandbox tools can still work.")
+        }
+        switch terminus.phase {
+        case .failed(let message):
+            return message
+        case .initializing, .probing, .shuttingDown:
+            return L("Terminus is still initializing. Keep this page open…")
+        default:
+            return L("Terminus is not initialized yet.")
+        }
+    }
+
     var body: some View {
-        KRWAccessGate {
-            List {
-                Section {
-                    Button {
-                        runGetPID()
-                    } label: {
-                        Label("Run getpid self-test", systemImage: "checkmark.shield")
+        List {
+            Section {
+                HStack(spacing: 10) {
+                    switch terminus.phase {
+                    case .ready:
+                        Image(systemName: readyForRemoteCall ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(readyForRemoteCall ? .green : .orange)
+                    case .failed:
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                    case .initializing, .probing, .shuttingDown:
+                        ProgressView()
+                    default:
+                        Image(systemName: "circle").foregroundStyle(.secondary)
                     }
-                    .disabled(running)
-                    if running {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("Talking to SpringBoard…")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if !status.isEmpty {
-                        Text(status)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(terminus.targetLine).font(.headline.monospaced())
+                        Text(terminus.phase == .ready && readyForRemoteCall
+                             ? L("Socket carrier ready") : terminus.statusText)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                } header: {
-                    Text("RemoteCall")
-                } footer: {
-                    Text("Runs through Terminus's socket-only 42-bit RemoteCall session. Each action enters SpringBoard, restores the target thread and exception state, then returns. Memory-only changes revert after a respring.")
                 }
+                if terminus.canInitialize {
+                    Button {
+                        terminus.initialize()
+                    } label: {
+                        Label("Initialize Terminus", systemImage: "bolt.circle")
+                    }
+                }
+                if let reason = blockedReason, !reason.isEmpty {
+                    Text(reason)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                }
+                if !terminus.lastError.isEmpty && terminus.phase != .ready {
+                    Text(terminus.lastError)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+            } header: {
+                Text("Terminus RemoteCall")
+            } footer: {
+                Text("RemoteCall itself only needs Terminus kernel read/write with the verified 42-bit socket carrier. It does not require sandbox tokens. Each action enters SpringBoard, restores the target thread and exception state, then returns. Memory-only changes revert after a respring.")
+            }
 
+            Section {
+                Button {
+                    runGetPID()
+                } label: {
+                    Label("Run getpid self-test", systemImage: "checkmark.shield")
+                }
+                .disabled(running || !readyForRemoteCall)
+                if running {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Talking to SpringBoard…")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if !status.isEmpty {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            } header: {
+                Text("Self Test")
+            }
+
+            Section {
+                HStack {
+                    TextField("Date format", text: $timeFormat)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    Button("Apply") {
+                        perform("statusBarTimeFormat", ["format": timeFormat],
+                                title: "Status Bar Time Format")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(running || !readyForRemoteCall || timeFormat.isEmpty)
+                }
+                Button {
+                    perform("hideIconLabels", [:], title: "Hide Icon Labels")
+                } label: {
+                    Label("Hide Icon Labels", systemImage: "eye.slash")
+                }
+                .disabled(running || !readyForRemoteCall)
+            } header: {
+                Text("Status Bar & Icons")
+            }
+
+            Section {
+                Stepper(value: $dockColumns, in: 1...50) {
+                    LabeledContent("Dock columns", value: "\(dockColumns)")
+                }
+                Button {
+                    perform("dockColumns", ["count": dockColumns],
+                            title: "Dock Columns")
+                } label: {
+                    Label("Apply Dock Columns", systemImage: "dock.rectangle")
+                }
+                .disabled(running || !readyForRemoteCall)
+                Stepper(value: $gridRows, in: 1...10) {
+                    LabeledContent("Home rows", value: "\(gridRows)")
+                }
+                Stepper(value: $gridColumns, in: 1...10) {
+                    LabeledContent("Home columns", value: "\(gridColumns)")
+                }
+                Button {
+                    perform("homeScreenGrid",
+                            ["columns": gridColumns, "rows": gridRows],
+                            title: "Home Screen Grid")
+                } label: {
+                    Label("Apply Home Screen Grid", systemImage: "square.grid.3x3")
+                }
+                .disabled(running || !readyForRemoteCall)
+            } header: {
+                Text("Home Screen & Dock")
+            }
+
+            Section {
+                Button {
+                    perform("upsideDown", [:], title: "Enable Upside Down")
+                } label: {
+                    Label("Enable Upside Down", systemImage: "rotate.right")
+                }
+                .disabled(running || !readyForRemoteCall)
+                Button {
+                    perform("gridAppSwitcher", [:], title: "Grid App Switcher")
+                } label: {
+                    Label("Enable Grid App Switcher", systemImage: "rectangle.grid.2x2")
+                }
+                .disabled(running || !readyForRemoteCall)
+                Button {
+                    perform("floatingDock", [:], title: "Enable Floating Dock")
+                } label: {
+                    Label("Enable Floating Dock", systemImage: "dock.rectangle")
+                }
+                .disabled(running || !readyForRemoteCall)
+                Button {
+                    perform("debugOverlay", [:], title: "UIKit Debug Overlay")
+                } label: {
+                    Label("Enable UIKit Debug Overlay", systemImage: "ladybug")
+                }
+                .disabled(running || !readyForRemoteCall)
+                Picker("Performance HUD", selection: $hudMode) {
+                    ForEach(hudModes, id: \.value) { item in
+                        Text(item.title).tag(item.value)
+                    }
+                }
+                Button {
+                    perform("performanceHUD", ["mode": hudMode],
+                            title: "Performance HUD")
+                } label: {
+                    Label("Apply Performance HUD", systemImage: "gauge.with.dots.needle.67percent")
+                }
+                .disabled(running || !readyForRemoteCall)
+            } header: {
+                Text("SpringBoard")
+            } footer: {
+                Text("These changes are applied in SpringBoard memory. Use Refresh SpringBoard or reboot to revert them.")
+            }
+
+            if !log.isEmpty {
                 Section {
-                    HStack {
-                        TextField("Date format", text: $timeFormat)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                        Button("Apply") {
-                            perform("statusBarTimeFormat", ["format": timeFormat],
-                                    title: "Status Bar Time Format")
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(running || timeFormat.isEmpty)
+                    ForEach(Array(log.suffix(60).enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.caption2.monospaced())
+                            .textSelection(.enabled)
                     }
-                    Button {
-                        perform("hideIconLabels", [:], title: "Hide Icon Labels")
-                    } label: {
-                        Label("Hide Icon Labels", systemImage: "eye.slash")
-                    }
-                    .disabled(running)
                 } header: {
-                    Text("Status Bar & Icons")
-                }
-
-                Section {
-                    Stepper(value: $dockColumns, in: 1...50) {
-                        LabeledContent("Dock columns", value: "\(dockColumns)")
-                    }
-                    Button {
-                        perform("dockColumns", ["count": dockColumns],
-                                title: "Dock Columns")
-                    } label: {
-                        Label("Apply Dock Columns", systemImage: "dock.rectangle")
-                    }
-                    .disabled(running)
-                    Stepper(value: $gridRows, in: 1...10) {
-                        LabeledContent("Home rows", value: "\(gridRows)")
-                    }
-                    Stepper(value: $gridColumns, in: 1...10) {
-                        LabeledContent("Home columns", value: "\(gridColumns)")
-                    }
-                    Button {
-                        perform("homeScreenGrid",
-                                ["columns": gridColumns, "rows": gridRows],
-                                title: "Home Screen Grid")
-                    } label: {
-                        Label("Apply Home Screen Grid", systemImage: "square.grid.3x3")
-                    }
-                    .disabled(running)
-                } header: {
-                    Text("Home Screen & Dock")
-                }
-
-                Section {
-                    Button {
-                        perform("upsideDown", [:], title: "Enable Upside Down")
-                    } label: {
-                        Label("Enable Upside Down", systemImage: "rotate.right")
-                    }
-                    .disabled(running)
-                    Button {
-                        perform("gridAppSwitcher", [:], title: "Grid App Switcher")
-                    } label: {
-                        Label("Enable Grid App Switcher", systemImage: "rectangle.grid.2x2")
-                    }
-                    .disabled(running)
-                    Button {
-                        perform("floatingDock", [:], title: "Enable Floating Dock")
-                    } label: {
-                        Label("Enable Floating Dock", systemImage: "dock.rectangle")
-                    }
-                    .disabled(running)
-                    Button {
-                        perform("debugOverlay", [:], title: "UIKit Debug Overlay")
-                    } label: {
-                        Label("Enable UIKit Debug Overlay", systemImage: "ladybug")
-                    }
-                    .disabled(running)
-                    Picker("Performance HUD", selection: $hudMode) {
-                        ForEach(hudModes, id: \.value) { item in
-                            Text(item.title).tag(item.value)
-                        }
-                    }
-                    Button {
-                        perform("performanceHUD", ["mode": hudMode],
-                                title: "Performance HUD")
-                    } label: {
-                        Label("Apply Performance HUD", systemImage: "gauge.with.dots.needle.67percent")
-                    }
-                    .disabled(running)
-                } header: {
-                    Text("SpringBoard")
-                } footer: {
-                    Text("Some changes are memory-only and stay active until SpringBoard restarts. Use Refresh SpringBoard to revert them.")
-                }
-
-                if !log.isEmpty {
-                    Section {
-                        ForEach(Array(log.suffix(40).enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.caption2.monospaced())
-                                .textSelection(.enabled)
-                        }
-                    } header: {
-                        Text("RemoteCall Log")
-                    }
+                    Text("RemoteCall Log")
                 }
             }
         }
         .navigationTitle("SpringBoard RemoteCall")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if terminus.canInitialize {
+                terminus.initialize()
+            }
+        }
     }
 
     private func appendLog(_ line: String) {
         DispatchQueue.main.async {
             log.append(line)
-            if log.count > 200 { log.removeFirst(log.count - 200) }
+            if log.count > 300 { log.removeFirst(log.count - 300) }
         }
     }
 
     private func runGetPID() {
-        guard !running else { return }
+        guard !running, readyForRemoteCall else { return }
         running = true
         status = "Running getpid self-test…"
         appendLog("getpid self-test started")
@@ -191,7 +259,7 @@ struct RemoteCallTool: View {
     }
 
     private func perform(_ action: String, _ params: [String: Any], title: String) {
-        guard !running else { return }
+        guard !running, readyForRemoteCall else { return }
         running = true
         status = "\(title)…"
         appendLog("\(action) started")
