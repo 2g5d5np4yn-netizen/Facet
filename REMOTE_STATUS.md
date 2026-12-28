@@ -46,8 +46,14 @@
 - Build: `** BUILD SUCCEEDED **`; executable is Mach-O arm64e (non-fat).
 - Unsigned IPA: `/Volumes/DATA/Facet/build/Facet-0.3.0.ipa`
 - Group-test copy: `/Volumes/DATA/Facet/build/Facet-0.3.0-group-test.ipa`
-- Build stamp: **`20261228T153407Z-4bdbcc1`**
-- SHA-256: **`8acbae06496d2d77b51926ae1cc02c57320284d7beb919e55de0a511db9f4c20`**
+- Offline iPhone19,7/24A446 test copy:
+  `/Volumes/DATA/Facet/build/Facet-0.3.0-group-test-offline.ipa`
+  (bundles the exact raw kernelcache so first-run download is skipped)
+- Build stamp: **`20261228T153747Z-9110862`**
+- Standard SHA-256:
+  **`7efe4af926265490244d225184e3f2f03f77183262ccab75d524365ff4e39f63`**
+- Offline iPhone19,7 SHA-256:
+  **`3b499e467ee1cd991d428380d33e9712692f07f162e2e035c91d835e752a06f4`**
 - All 12 Terminus template resources in the app bundle match the sizes and
   SHA-256 values declared in `target.m`.
 - Host regression checks passed: passcode theme/import, Lock Screen archive,
@@ -68,9 +74,9 @@
   reversible probe, background deinit, file/sandbox access, the new
   RemoteCall actions, hidden plist reads/toggles, and the updated material
   writer.
-- Facet does not bundle a per-device kernelcache. Like upstream Terminus, a
-  first run downloads the exact-build kernelcache into the app's own container
-  (or it can be pre-seeded in `Library/Caches/Kernelcaches/`).
+- The standard IPA does not bundle a kernelcache and downloads it on first run,
+  like upstream Terminus. The offline iPhone19,7/24A446 test IPA bundles the
+  exact raw kernelcache in the app bundle.
 
 ## Known limitations
 

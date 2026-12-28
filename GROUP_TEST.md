@@ -2,8 +2,11 @@
 
 测试包：`Facet-0.3.0-group-test.ipa`
 
-本包 build：`20261228T153407Z-4bdbcc1`
-SHA-256：`8acbae06496d2d77b51926ae1cc02c57320284d7beb919e55de0a511db9f4c20`
+本包 build：`20261228T153747Z-9110862`
+标准包 SHA-256：`7efe4af926265490244d225184e3f2f03f77183262ccab75d524365ff4e39f63`
+iPhone19,7/24A446 离线包：
+`Facet-0.3.0-group-test-offline.ipa`
+离线包 SHA-256：`3b499e467ee1cd991d428380d33e9712692f07f162e2e035c91d835e752a06f4`
 
 这次包已经换成**完整上游 Terminus**：
 - 不再包含 lara 后端、lara 模型、`Terminus-lara.log`。
@@ -15,9 +18,10 @@ SHA-256：`8acbae06496d2d77b51926ae1cc02c57320284d7beb919e55de0a511db9f4c20`
 1. 用备用手机测，不要拿日常主力机。
 2. 装完打开 Facet。
 3. 进入 **Tools → Kernel console** → **Copy full diagnostic report**。
-4. 确认第一行版本号括号里是 `20261228T153407Z-4bdbcc1`；不是就删掉重装。
-5. 首次初始化需要下载本机精确 kernelcache；失败就重启后重试，仍失败请把
-   `Documents/Terminus.log` 发给负责人。不要把网络问题当成内核问题。
+4. 确认第一行版本号括号里是 `20261228T153747Z-9110862`；不是就删掉重装。
+5. 首次初始化需要下载本机精确 kernelcache；失败就重启后重试，仍失败请换
+   离线包（iPhone19,7/24A446）或把 `Documents/Terminus.log` 发给负责人。
+   不要把网络问题当成内核问题。
 
 ## 测试步骤
 
