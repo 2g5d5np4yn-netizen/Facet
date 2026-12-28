@@ -2,8 +2,8 @@
 
 测试包：`Facet-0.3.0-group-test.ipa`
 
-本包 build：`20261228T153241Z-6713aad`
-SHA-256：`b98b4846bbafb2c0fc9f0bcfa793ce44df5e6aa5fa414c1d4accf8f83cd35234`
+本包 build：`20261228T153407Z-4bdbcc1`
+SHA-256：`8acbae06496d2d77b51926ae1cc02c57320284d7beb919e55de0a511db9f4c20`
 
 这次包已经换成**完整上游 Terminus**：
 - 不再包含 lara 后端、lara 模型、`Terminus-lara.log`。
@@ -15,7 +15,7 @@ SHA-256：`b98b4846bbafb2c0fc9f0bcfa793ce44df5e6aa5fa414c1d4accf8f83cd35234`
 1. 用备用手机测，不要拿日常主力机。
 2. 装完打开 Facet。
 3. 进入 **Tools → Kernel console** → **Copy full diagnostic report**。
-4. 确认第一行版本号括号里是 `20261228T153241Z-6713aad`；不是就删掉重装。
+4. 确认第一行版本号括号里是 `20261228T153407Z-4bdbcc1`；不是就删掉重装。
 5. 首次初始化需要下载本机精确 kernelcache；失败就重启后重试，仍失败请把
    `Documents/Terminus.log` 发给负责人。不要把网络问题当成内核问题。
 
@@ -60,6 +60,7 @@ SHA-256：`b98b4846bbafb2c0fc9f0bcfa793ce44df5e6aa5fa414c1d4accf8f83cd35234`
    - Dock columns → Apply Dock Columns
    - Home Screen rows/columns → Apply Home Screen Grid
    - Enable Upside Down
+   - Enable Floating Dock
    - Grid App Switcher
    - UIKit Debug Overlay（双击状态栏打开）
    - Performance HUD

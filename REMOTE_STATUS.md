@@ -24,8 +24,9 @@
   vendored the upstream Terminus Duo RemoteCall engine and added an additive
   generic operation callback (`krw_duo_perform_operation` / `RCDuoRemote*`).
   The tool exposes `getpid`, status bar time format, hide icon labels, dock
-  columns, home screen grid, upside down, grid app switcher, UIKit debug
-  overlay and performance HUD through the verified socket-only session.
+  columns, home screen grid, upside down, floating dock, grid app switcher,
+  UIKit debug overlay and performance HUD through the verified socket-only
+  session.
 - **Hidden SpringBoard plists** (`HiddenSpringBoardTool.swift`): with system
   file access active, opens SpringBoard, Preferences, Managed Preferences,
   SpringBoardHome, SpringBoard Cache and BackBoard directories in the file
@@ -45,8 +46,8 @@
 - Build: `** BUILD SUCCEEDED **`; executable is Mach-O arm64e (non-fat).
 - Unsigned IPA: `/Volumes/DATA/Facet/build/Facet-0.3.0.ipa`
 - Group-test copy: `/Volumes/DATA/Facet/build/Facet-0.3.0-group-test.ipa`
-- Build stamp: **`20261228T153241Z-6713aad`**
-- SHA-256: **`b98b4846bbafb2c0fc9f0bcfa793ce44df5e6aa5fa414c1d4accf8f83cd35234`**
+- Build stamp: **`20261228T153407Z-4bdbcc1`**
+- SHA-256: **`8acbae06496d2d77b51926ae1cc02c57320284d7beb919e55de0a511db9f4c20`**
 - All 12 Terminus template resources in the app bundle match the sizes and
   SHA-256 values declared in `target.m`.
 - Host regression checks passed: passcode theme/import, Lock Screen archive,
@@ -73,8 +74,8 @@
 
 ## Known limitations
 
-- Only the lara-f2 RemoteView/action set was ported; the large Cyanide
-  Home/Status catalogs (Axon, Gravity, Floating Dock, etc.) were not ported.
+- The lara-f2 RemoteView action set was ported (including Floating Dock); the
+  large Cyanide Home/Status catalogs (Axon, Gravity, etc.) were not ported.
 - `hide icon labels` applies the SBIconView default-region swizzle; existing
   labels may require a respring to redraw.
 - RemoteCall actions that are memory-only revert after SpringBoard restarts.
