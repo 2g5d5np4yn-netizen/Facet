@@ -72,41 +72,6 @@ final class KRWAccessManager: ObservableObject {
     func prepareForBackground() {
         guard !backgroundCleanupInProgress else { return }
         backgroundEpoch += 1
-        if TerminusController.shared.retainsSessionInBackground {
-            guard state != .inactive || FacetKRWFileIsPrepared() || TerminusController.shared.phase != .idle else { return }
-            backgroundCleanupInProgress = true
-            busy = true
-            let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Facet.KRW.NativePark") { [weak self] in
-                self?.backgroundCleanupInProgress = false
-            }
-            FacetLog.shared.append("[krw] background: closing native file/bulk sessions and retaining KRW")
-            serialQueue.async { [weak self] in
-                guard let self else {
-                    UIApplication.shared.endBackgroundTask(backgroundTask)
-                    return
-                }
-                if FacetKRWFileIsPrepared() {
-                    _ = FacetKRWFileEnd()
-                } else {
-                    FacetKRWFileParkCarrier()
-                }
-                // Do not run the legacy full H17/H18 deinit here, but do drain
-                // outstanding ANE unloads before iOS suspends the process.
-                let quiesceStatus = krw_transport_quiesce(180_000)
-                DispatchQueue.main.async {
-                    self.cancellables.removeAll()
-                    self.waitingForTerminus = false
-                    self.set(.inactive, quiesceStatus == 0 ?
-                        L("System file access parked for background") :
-                        L("Kernel session parked with a cleanup warning"))
-                    self.runPending(false)
-                    self.busy = false
-                    self.backgroundCleanupInProgress = false
-                    UIApplication.shared.endBackgroundTask(backgroundTask)
-                }
-            }
-            return
-        }
         guard state != .inactive || FacetKRWFileIsPrepared() || TerminusController.shared.phase != .idle else { return }
         backgroundCleanupInProgress = true
         busy = true
@@ -122,8 +87,6 @@ final class KRWAccessManager: ObservableObject {
             }
             if FacetKRWFileIsPrepared() {
                 _ = FacetKRWFileEnd()
-            } else {
-                FacetKRWFileParkCarrier()
             }
             self.queue.async {
                 TerminusController.shared.shutdownForBackground {
@@ -339,9 +302,6 @@ final class KRWUnlockedDescriptor {
     /// restore fails the descriptors are deliberately kept open.
     func closeAll() {
         if !copies.isEmpty {
-            // The carrier still references fileglob+0x10; park it before the
-            // close frees the fileglob, otherwise the next ANE user panics.
-            FacetKRWFileParkCarrier()
             if !restored {
                 _ = system ? FacetKRWFileRestoreSystemDescriptor(fd) : FacetKRWFileRestoreDescriptor(fd)
                 restored = true
@@ -431,9 +391,9 @@ final class KRWSystemToolBackend: SystemToolBackend {
         payload.withUnsafeBytes { raw in
             _ = memcpy(map, raw.baseAddress!, payload.count)
         }
-        // Lara vfs_overwritefile/vfs_zerofile leaves the mapped pages dirty
-        // and simply unmaps them. Do not msync here: on the sealed volume the
-        // sync can make the modified page-cache pages clean and reclaimable.
+        // Leave the mapped pages dirty and simply unmap them. Do not msync
+        // here: on the sealed volume the sync can make the modified
+        // page-cache pages clean and reclaimable.
         munmap(map, size)
         return ToolOperationResult(ok: true, message: "\(path): \(payload.count) bytes via dirty page cache")
     }

@@ -39,10 +39,6 @@ final class KRWFileSelfTest {
 
     func startIfRequested() {
         let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("--xpf-selftest") {
-            startXPFTest()
-            return
-        }
         if arguments.contains("--direct-metrics") {
             var lines: [String] = []
             let uf = UIFont.systemFont(ofSize: 17)
@@ -197,7 +193,7 @@ final class KRWFileSelfTest {
         }
         append("Terminus init requested")
         let controller = TerminusController.shared
-        // profileName resolves asynchronously in initialize(); a nil value at
+        // carrierName resolves asynchronously in initialize(); a nil value at
         // launch is not an unsupported target.
         controller.$phase
             .receive(on: RunLoop.main)
@@ -231,7 +227,7 @@ final class KRWFileSelfTest {
 
             var lines: [String] = []
             lines.append("target=\(controller.targetLine)")
-            lines.append("profile=\(controller.profileName ?? "none")")
+            lines.append("carrier=\(controller.carrierName ?? "none")")
 
             if self.sandboxMode {
                 var failure: NSString?
@@ -760,49 +756,6 @@ final class KRWFileSelfTest {
             if r > 0 { out.append((pid, String(cString: buf), 0)) }
         }
         return out
-    }
-
-    private func startXPFTest() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let kernelcache = docs.appendingPathComponent("kernelcache")
-            var lines: [String] = ["xpf-selftest kernelcache=\(kernelcache.path)"]
-            var error: NSError?
-            guard let result = FacetXPFEvaluateKernelcache(kernelcache.path, &error) else {
-                lines.append("error=\(error?.localizedDescription ?? "unknown")")
-                let text = lines.joined(separator: "\n")
-                try? text.write(to: docs.appendingPathComponent("xpf-selftest.log"), atomically: true, encoding: .utf8)
-                NSLog("%@", text)
-                return
-            }
-            func hex(_ key: String) -> String {
-                guard let number = result[key] as? NSNumber else { return "(missing)" }
-                return String(format: "0x%016llx", number.uint64Value)
-            }
-            for key in ["kernelVersion", "darwinVersion", "xnuBuild", "osVersion"] {
-                lines.append("\(key)=\(result[key] ?? "")")
-            }
-            for key in ["kernelBase", "kernelEntry", "allproc", "kernproc", "rootvnode", "procStructSize", "pointerMask", "t1szBoot"] {
-                lines.append("\(key)=\(hex(key))")
-            }
-            if let base = (result["kernelBase"] as? NSNumber)?.uint64Value,
-               let allproc = (result["allproc"] as? NSNumber)?.uint64Value, allproc != 0 {
-                let offset = allproc &- base
-                let expected: UInt64 = 0xfffffe000b7c8840
-                lines.append(String(format: "allprocAbsolute=0x%016llx expected24A446=0x%016llx match=%@",
-                                    allproc, expected, allproc == expected ? "YES" : "NO"))
-                lines.append(String(format: "allprocOffsetFromXPFBase=0x%llx expectedOuterTEXT=0x47c4840 match=%@",
-                                    offset, offset == 0x47c4840 ? "YES" : "NO"))
-            }
-            lines.append("dictionaryError=\(result["dictionaryError"] ?? "")")
-            lines.append("xpfError=\(result["xpfError"] ?? "")")
-            if let dictionary = result["offsetDictionary"] as? NSDictionary {
-                lines.append("offsetDictionary=\(dictionary)")
-            }
-            let text = lines.joined(separator: "\n")
-            try? text.write(to: docs.appendingPathComponent("xpf-selftest.log"), atomically: true, encoding: .utf8)
-            NSLog("%@", text)
-        }
     }
 
     private func fntMagic(_ data: Data) -> String {

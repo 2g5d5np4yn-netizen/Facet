@@ -27,14 +27,6 @@ targets:
       - path: Sources
         excludes:
           - Widgets/**
-          # lara is preserved in the source tree for provenance only. The
-          # shipped backend is native Terminus; no lara code or models load.
-          - Terminus/lara/**
-          - Terminus/sources/krw/FacetLaraBridge.h
-          - Terminus/sources/krw/FacetLaraBridge.m
-          - Terminus/sources/krw/FacetLaraVendor.m
-          - Resources/f2leak_tpl.hwx
-          - Resources/leak23.hwx
     dependencies:
       - target: FacetWidgets
         embed: true
@@ -52,6 +44,8 @@ targets:
         CODE_SIGN_IDENTITY: ""
         GENERATE_INFOPLIST_FILE: NO
         HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/Sources/RemoteCall
+          - $(SRCROOT)/Sources/RemoteCall/remotecall
           - $(SRCROOT)/Sources/Terminus/sources/krw
           - $(SRCROOT)/Sources/Terminus/sources/kaslr
           - $(SRCROOT)/Sources/Terminus/third_party/libgrabkernel2/include
@@ -62,7 +56,6 @@ targets:
           - -framework Security
           - -lcompression
           - -lz
-          - -force_load $(SRCROOT)/Vendor/XPF/libxpf.a
 
   FacetWidgets:
     type: app-extension

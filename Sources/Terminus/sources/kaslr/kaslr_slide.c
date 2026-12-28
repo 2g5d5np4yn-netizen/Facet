@@ -485,11 +485,9 @@ static double kstack_park(int n)
  * squeeze_hold() runs every groom tick and keeps the hold at that edge. */
 #define SQ_CHUNK (16u << 20)
 #define SQ_APP_MARGIN (384ull << 20)
-#define SQ_MAX_HOLD (3ull << 30)
 static void **sq;
 static volatile int sq_n;
 static int sq_cap;
-static size_t sq_budget;
 static volatile int sustain_stop;
 static pthread_t sustain_tid;
 static int sustain_live;
@@ -528,42 +526,17 @@ static void sq_fill(uint64_t *p, uint64_t x)
 		memcpy(p + o, p, 1u << 20);
 }
 
-/* Large-RAM phones otherwise let the KASLR groom hold 5-6 GB and get jetsam
- * killed on sideloaded builds. Bound both the initial squeeze and top-ups:
- * physical RAM/3, never more than 3 GB, and never more than the app's own
- * available headroom. This belongs to Terminus KASLR, not the old lara path. */
-static size_t squeeze_budget(void)
-{
-	uint64_t mem = 0;
-	size_t ml = sizeof mem;
-	sysctlbyname("hw.memsize", &mem, &ml, NULL, 0);
-	size_t avail = os_proc_available_memory();
-	if (avail > SQ_APP_MARGIN)
-		avail -= SQ_APP_MARGIN;
-	else
-		avail = 0;
-	size_t budget = mem ? (size_t)(mem / 3) : avail;
-	if (budget > SQ_MAX_HOLD)
-		budget = SQ_MAX_HOLD;
-	if (budget > avail)
-		budget = avail;
-	return budget;
-}
-
 /* Returns the MB held. */
 static size_t squeeze(void)
 {
 	size_t avail = os_proc_available_memory();
 	if (!avail)
 		return 0;
-	sq_budget = squeeze_budget();
-	/* Round down so the held bytes never exceed RAM/3, 3 GB, or headroom. */
-	sq_cap = (int)(sq_budget / SQ_CHUNK);
+	sq_cap = (int)(avail / SQ_CHUNK) + 1;
 	if (!(sq = calloc((size_t)sq_cap, sizeof *sq)))
 		return 0;
 	uint64_t x = 0x243F6A8885A308D3ull ^ (uint64_t)getpid();
-	while (sq_n < sq_cap && (size_t)sq_n * SQ_CHUNK < sq_budget &&
-	       os_proc_available_memory() > SQ_APP_MARGIN + SQ_CHUNK) {
+	while (sq_n < sq_cap && os_proc_available_memory() > SQ_APP_MARGIN + SQ_CHUNK) {
 		uint64_t *p = mmap(NULL, SQ_CHUNK, PROT_READ | PROT_WRITE,
 				   MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (p == MAP_FAILED)
@@ -589,8 +562,7 @@ static void squeeze_hold(void)
 		munmap(sq[--sq_n], SQ_CHUNK);
 		sq[sq_n] = NULL;
 		pthread_mutex_unlock(&sq_lock);
-	} else if (avail > SQ_APP_MARGIN + SQ_CHUNK && sq_n < sq_cap &&
-	           (size_t)sq_n * SQ_CHUNK < sq_budget) {
+	} else if (avail > SQ_APP_MARGIN + SQ_CHUNK && sq_n < sq_cap) {
 		uint64_t *p = mmap(NULL, SQ_CHUNK, PROT_READ | PROT_WRITE,
 				   MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (p != MAP_FAILED) {
@@ -616,7 +588,6 @@ static void squeeze_release(void)
 	free(sq);
 	sq = NULL;
 	sq_cap = 0;
-	sq_budget = 0;
 }
 
 /* ----------------------------------------------------- recognize, vote */
@@ -798,10 +769,24 @@ static int kslide_main(int argc, char **argv)
 	printf("[*] iOS %s (%s), uid %d\n", ver, build, (int)getuid());
 
 	kslide_kc_unusable = 0;
-	if (kc_load() || ra_build()) {
+	if (kc_load()) {
 		kslide_kc_unusable = 1;
 		return 2;
 	}
+	char layout_reason[256] = {0};
+	if (krw_kernel_layout_resolve(kc, kc_len, &g_result.kernelLayout,
+	                              layout_reason, sizeof layout_reason) != 0 ||
+	    g_result.kernelLayout.staticKernelBase != kern_base) {
+		fprintf(stderr, "cannot derive the kernel layout: %s\n",
+		        layout_reason[0] ? layout_reason : "kernel base mismatch");
+		kslide_kc_unusable = 1;
+		return 2;
+	}
+	if (ra_build()) {
+		kslide_kc_unusable = 1;
+		return 2;
+	}
+	printf("[*] kernel layout derived from the exact kernelcache\n");
 	KVA_BAND = kern_base & KVA_MASK;
 	/* main can run more than once in a process (the app's Run button) */
 	free(votes);
@@ -850,8 +835,8 @@ static int kslide_main(int argc, char **argv)
 		       (unsigned long long)(mem >> 20), os_proc_available_memory() >> 20);
 	}
 	size_t held = squeeze();
-	printf("[*] groom: %.2fs: %d stacks parked for %.0f ms, %zu MB held (cap %zu MB)\n",
-	       now() - t0, park_n, held_s * 1000, held, sq_budget >> 20);
+	printf("[*] groom: %.2fs: %d stacks parked for %.0f ms, %zu MB held\n",
+	       now() - t0, park_n, held_s * 1000, held);
 
 	double last = t0, elapsed = 0;
 	uint32_t best = 0, v1 = 0, v2 = 0;
@@ -1018,3 +1003,4 @@ const char *kslide_last_reason(void)
 {
 	return g_reason;
 }
+

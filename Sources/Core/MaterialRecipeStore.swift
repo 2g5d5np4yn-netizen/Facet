@@ -58,6 +58,10 @@ enum MaterialSurfaceTarget: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Control Center's background uses CoreMaterial's plain tint path;
+    /// other surfaces use the color-matrix filtering path.
+    var plainTint: Bool { self == .ccBackground }
+
     var targetPaths: [String] {
         switch self {
         case .dock:
@@ -124,7 +128,8 @@ enum MaterialRecipeBuilder {
         for target: MaterialSurfaceTarget,
         color: Color,
         blurRadius: Double,
-        matchingSize: Int?
+        matchingSize: Int?,
+        original: Data? = nil
     ) throws -> Data {
         let uiColor = UIColor(color)
         var r: CGFloat = 0
@@ -133,22 +138,45 @@ enum MaterialRecipeBuilder {
         var a: CGFloat = 0
         uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
 
-        var plist: [String: Any] = [
-            "baseMaterial": [
-                "tinting": [
-                    "tintAlpha": Double(a) * target.alphaMultiplier,
-                    "tintColor": [
-                        "red": Double(r),
-                        "green": Double(g),
-                        "blue": Double(b),
-                        "alpha": 1.0,
-                    ],
-                ],
-                "materialFiltering": [
-                    "blurRadius": Int(round(blurRadius)),
+        var plist: [String: Any] = [:]
+        if let original,
+           let object = try? PropertyListSerialization.propertyList(
+            from: original, options: [], format: nil),
+           let parsed = object as? [String: Any] {
+            plist = parsed
+        }
+        var base = plist["baseMaterial"] as? [String: Any] ?? [:]
+        var filtering = base["materialFiltering"] as? [String: Any] ?? [:]
+        let clampedBlur = Double(min(max(blurRadius.isFinite ? blurRadius : 0, 0), 100))
+        let clampedAlpha = Double(min(max(a * target.alphaMultiplier, 0), 1))
+        let rr = Double(min(max(r, 0), 1))
+        let gg = Double(min(max(g, 0), 1))
+        let bb = Double(min(max(b, 0), 1))
+
+        filtering["blurRadius"] = target.plainTint ? Int(round(clampedBlur)) : clampedBlur
+        if target.plainTint {
+            base["materialFiltering"] = filtering
+            base["tinting"] = [
+                "tintAlpha": clampedAlpha,
+                "tintColor": [
+                    "alpha": 1.0,
+                    "red": rr,
+                    "green": gg,
+                    "blue": bb,
                 ],
             ]
-        ]
+        } else {
+            let k = 1.0 - clampedAlpha
+            filtering["colorMatrix"] = [
+                "m11": k, "m12": 0, "m13": 0, "m14": 0, "m15": clampedAlpha * rr,
+                "m21": 0, "m22": k, "m23": 0, "m24": 0, "m25": clampedAlpha * gg,
+                "m31": 0, "m32": 0, "m33": k, "m34": 0, "m35": clampedAlpha * bb,
+                "m41": 0, "m42": 0, "m43": 0, "m44": 1, "m45": 0,
+            ]
+            base["materialFiltering"] = filtering
+            base.removeValue(forKey: "tinting")
+        }
+        plist["baseMaterial"] = base
 
         if target == .ccModules {
             plist["styles"] = [
@@ -186,11 +214,20 @@ enum MaterialRecipeBuilder {
         guard let object = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
               let root = object as? [String: Any],
               let base = root["baseMaterial"] as? [String: Any],
-              let tinting = base["tinting"] as? [String: Any],
               let filtering = base["materialFiltering"] as? [String: Any],
-              let alpha = numeric(tinting["tintAlpha"]),
               let blur = numeric(filtering["blurRadius"]) else { return false }
-        return alpha <= 0.001 && blur <= 0.001
+        if blur > 0.001 { return false }
+        if let tinting = base["tinting"] as? [String: Any],
+           let alpha = numeric(tinting["tintAlpha"]), alpha <= 0.001 {
+            return true
+        }
+        if let matrix = filtering["colorMatrix"] as? [String: Any],
+           let r = numeric(matrix["m15"]),
+           let g = numeric(matrix["m25"]),
+           let b = numeric(matrix["m35"]) {
+            return abs(r) <= 0.001 && abs(g) <= 0.001 && abs(b) <= 0.001
+        }
+        return false
     }
 
     /// Lara's ColorSwapManager.setColor for visual stylesets. Unlike

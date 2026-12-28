@@ -25,11 +25,6 @@ if [ ! -d "$APP_PATH" ]; then
   echo "error: $APP_PATH not found" >&2
   exit 1
 fi
-if [ ! -f Vendor/XPF/libxpf.a ]; then
-  echo "error: Vendor/XPF/libxpf.a is missing" >&2
-  exit 1
-fi
-
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD 2>/dev/null || echo nogit)"
 /usr/libexec/PlistBuddy -c "Add :FacetBuildStamp string $STAMP" "$APP_PATH/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :FacetBuildStamp $STAMP" "$APP_PATH/Info.plist"

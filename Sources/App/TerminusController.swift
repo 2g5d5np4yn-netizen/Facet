@@ -34,7 +34,7 @@ final class TerminusController: ObservableObject {
 
     let machine: String
     let build: String
-    @Published private(set) var profileName: String?
+    @Published private(set) var carrierName: String?
 
     private let queue = DispatchQueue(label: "com.huami.facet.terminus",
                                       qos: .userInitiated)
@@ -54,7 +54,6 @@ final class TerminusController: ObservableObject {
     }()
 
     private static let krwOK: Int32 = 0
-    private static let krwSlideStaged: Int32 = 1
 
     init() {
         let machine = Self.sysctlString("hw.machine")
@@ -62,10 +61,10 @@ final class TerminusController: ObservableObject {
         self.machine = machine.isEmpty ? "unknown" : machine
         self.build = build.isEmpty ? "unknown" : build
 
-        // Never download a kernelcache or run XPF here: init runs on the main
-        // thread and can exceed the 10-second scene-update watchdog. Profile
-        // resolution happens on the Terminus background queue in initialize().
-        self.profileName = nil
+        // Never download a kernelcache or initialize ANE here: init runs on
+        // the main thread and can exceed the 10-second scene-update watchdog.
+        // All Terminus work happens on the private background queue below.
+        self.carrierName = nil
         self.phase = .idle
 
         let previousURL = logURL.deletingLastPathComponent().appendingPathComponent("Terminus-previous.log")
@@ -81,16 +80,7 @@ final class TerminusController: ObservableObject {
         self.logHandle?.seekToEndOfFile()
     }
 
-    var isSupported: Bool { profileName != nil }
-
-    /// H17/H18 native zero/max carriers complete as live programs and do not
-    /// share the legacy teardown shape. Deinitializing them on background
-    /// currently panics, so let iOS suspend the process with the session
-    /// intact; the user can resume it on foreground.
-    var retainsSessionInBackground: Bool {
-        machine.hasPrefix("iPhone17,") || machine.hasPrefix("iPhone18,") ||
-        machine.hasPrefix("iPad17,") || machine.hasPrefix("iPad18,")
-    }
+    var isSupported: Bool { carrierName != nil }
 
     var targetLine: String {
         "\(machine) / \(build)"
@@ -149,28 +139,11 @@ final class TerminusController: ObservableObject {
         info = nil
         phase = .initializing
         setIdleTimerDisabled(true)
-        append("Terminus: target \(targetLine), resolving dynamic profile")
-        append("Terminus: initializing (KASLR + ANE carrier)")
+        append("Terminus: target \(targetLine)")
+        append("Terminus: initializing (exact kernelcache layout + KASLR + carrier)")
 
         queue.async { [weak self] in
             guard let self else { return }
-            guard let profile = KRWTargetProfileFind(self.machine, self.build) else {
-                let reason = KRWTargetProfileLastError()
-                DispatchQueue.main.async {
-                    self.busy = false
-                    self.profileName = nil
-                    self.lastError = reason.isEmpty ? "dynamic profile unresolved" : reason
-                    self.phase = .failed(self.lastError)
-                    self.setIdleTimerDisabled(false)
-                    self.append("Terminus: dynamic profile FAILED — \(self.lastError)")
-                }
-                return
-            }
-            let resolvedName = KRWTargetProfileName(profile)
-            DispatchQueue.main.async {
-                self.profileName = resolvedName
-                self.append("Terminus: dynamic profile \(resolvedName)")
-            }
             let logger: (String) -> Void = { line in
                 DispatchQueue.main.async {
                     self.append("Terminus: \(line)")
@@ -178,45 +151,45 @@ final class TerminusController: ObservableObject {
             }
 
             var status = krw_init(logger)
-            if status == Self.krwSlideStaged {
+            var probeFailure = ""
+            // Prove a reversible kernel read, write and restore before the UI
+            // says ready or file access can write. This is part of the explicit
+            // Initialize action, never page opening.
+            if status == Self.krwOK && krw_is_ready() {
                 DispatchQueue.main.async {
-                    self.append("Terminus: slide cached for this boot; continuing")
+                    self.append("Terminus: verifying kernel read/write/restore")
                 }
-                status = krw_init(logger)
-            }
-
-            // Native H17/H18 must prove a reversible kernel read, write and
-            // restore before the UI says ready or file access can write. This
-            // is part of the explicit Initialize action, never page opening.
-            if status == Self.krwOK && krw_is_ready() &&
-                (self.machine.hasPrefix("iPhone17,") ||
-                 self.machine.hasPrefix("iPhone18,") ||
-                 self.machine.hasPrefix("iPad17,") ||
-                 self.machine.hasPrefix("iPad18,")) {
-                DispatchQueue.main.async {
-                    self.append("Terminus: verifying native kernel read/write/restore")
+                let probeStatus = FacetKRWRunProbe()
+                if probeStatus != Self.krwOK {
+                    status = probeStatus
+                    let detail = FacetKRWFileLastError()
+                    probeFailure = detail.isEmpty
+                        ? "read/write/restore probe failed (status \(probeStatus))"
+                        : detail
                 }
-                status = krw_run_probe()
             }
 
             if status == Self.krwOK && krw_is_ready() {
                 let current = krw_info()
+                let carrier = krw_uses_socket_carrier() ? "socket" : "ANE-direct"
                 DispatchQueue.main.async {
                     self.busy = false
                     self.info = current
+                    self.carrierName = carrier
                     self.lastError = ""
                     self.phase = .ready
                     self.setIdleTimerDisabled(false)
                     self.append(String(format:
-                        "Terminus: ready base=0x%016llx slide=0x%016llx capabilities=0x%llx",
+                        "Terminus: ready base=0x%016llx slide=0x%016llx carrier=%@",
                         current.kernelBase, current.kernelSlide,
-                        current.capabilities))
+                        carrier))
                 }
             } else {
-                let error = krw_last_error()
+                let error = !probeFailure.isEmpty ? probeFailure : krw_last_error()
                 let description = error.isEmpty ? "status \(status)" : error
                 DispatchQueue.main.async {
                     self.busy = false
+                    self.carrierName = nil
                     self.lastError = description
                     self.phase = .failed(description)
                     self.setIdleTimerDisabled(false)
@@ -234,7 +207,7 @@ final class TerminusController: ObservableObject {
         append("Terminus: read/write probe started")
         queue.async { [weak self] in
             guard let self else { return }
-            let status = krw_run_probe()
+            let status = FacetKRWRunProbe()
             let current = krw_info()
             let ready = krw_is_ready()
             if status == Self.krwOK {
@@ -247,7 +220,9 @@ final class TerminusController: ObservableObject {
                     self.append("Terminus: read/write probe PASS")
                 }
             } else {
-                let error = krw_last_error()
+                let probeError = FacetKRWFileLastError()
+                let krwError = krw_last_error()
+                let error = !probeError.isEmpty ? probeError : krwError
                 let description = error.isEmpty ? "status \(status)" : error
                 DispatchQueue.main.async {
                     self.busy = false
@@ -273,6 +248,7 @@ final class TerminusController: ObservableObject {
             DispatchQueue.main.async {
                 self.busy = false
                 self.info = nil
+                self.carrierName = nil
                 self.setIdleTimerDisabled(false)
                 if status == Self.krwOK {
                     self.lastError = ""
@@ -292,7 +268,7 @@ final class TerminusController: ObservableObject {
     /// global context. Unlike the manual Shutdown button, background cleanup
     /// must not be skipped merely because an initialization is still busy.
     func shutdownForBackground(completion: @escaping () -> Void) {
-        append("Terminus: parking kernel session for background")
+        append("Terminus: closing kernel session for background")
         queue.async { [weak self] in
             guard let self else { return }
             let status = krw_deinit()
@@ -300,10 +276,11 @@ final class TerminusController: ObservableObject {
             DispatchQueue.main.async {
                 self.busy = false
                 self.info = nil
+                self.carrierName = nil
                 self.phase = .idle
                 self.lastError = status == Self.krwOK ? "" : error
                 self.setIdleTimerDisabled(false)
-                self.append("Terminus: background park completed status=\(status)")
+                self.append("Terminus: background close completed status=\(status)")
                 completion()
             }
         }

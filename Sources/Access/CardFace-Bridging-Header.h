@@ -2,6 +2,6 @@
 #import "Hotd0gShim.h"
 #import "CCBitmapWriter.h"
 #import "krw.h"
-#import "target_profile.h"
+#import "krw_private.h"
 #import "FacetKRWFile.h"
-#import "FacetDynamicOffsets.h"
+#import "FacetRemoteCall.h"

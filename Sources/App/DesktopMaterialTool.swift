@@ -473,8 +473,10 @@ struct DesktopMaterialTool: View {
             replacement = try? MaterialRecipeBuilder.buildClearedVisualStyleSet(original: base)
         } else if let surface = preset.surface, path.hasSuffix(".materialrecipe") {
             // Lara SpringBoard Customizer Disabled: transparent recipe.
+            let base = MaterialBackupStore.original(for: path) ?? current
             replacement = try? MaterialRecipeBuilder.buildRecipe(
-                for: surface, color: .clear, blurRadius: 0, matchingSize: current.count
+                for: surface, color: .clear, blurRadius: 0,
+                matchingSize: current.count, original: base
             )
         }
         let data = replacement ?? Data(count: current.count)
@@ -538,7 +540,8 @@ struct DesktopMaterialTool: View {
                         for: target,
                         color: tint,
                         blurRadius: blur,
-                        matchingSize: current.count
+                        matchingSize: current.count,
+                        original: current
                     )
                     return .success(data)
                 } catch {

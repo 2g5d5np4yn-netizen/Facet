@@ -1,29 +1,35 @@
 # Vendored Terminus
 
 - Upstream: <https://github.com/Revealer-team/Terminus>
-- Commit: `b5756377e387df3cd8c91cf848fa032ff838de3f` (main, 2026-12-26)
+- Commit: `ab98ffe002422df52f26d3480f6e839ac982f51f` (main, 2026-12-28)
 - License: GNU GPL v3 (see `LICENSE.txt`)
 
-Only the kernel read/write engine and its resources are vendored:
+The upstream kernel engine is vendored unchanged:
 
-- `sources/krw`, `sources/kaslr`
+- `sources/kaslr` — freed-stack KASLR disclosure and exact-kernelcache layout parser
+- `sources/krw` — ANE/socket carrier, MTE-tagged pointer handling, dynamic target selection
 - `third_party/libgrabkernel2`, `third_party/partial`
-- `resources/*.hwx`
+- `resources/*.hwx` — all sealed carrier models named by `target.m`
 
-Local modifications:
+Previous Facet-local modifications (`target_profile.*`, lara bridge/vendor files,
+the old XPF dynamic-profile handoff, and per-device profile rows) were removed.
+Kernel addresses, KASLR, carrier selection, MTE pointer handling and pointer
+lifetime rules now come exclusively from upstream Terminus.
 
-1. Added an exact `iphone19,7-24A446` row to `sources/krw/target_profile.m`.
-   The row was produced with upstream's OffsetFinder2 from the iPhone19,7
-   27.0.1 (24A446) kernelcache and matches the iPhone19,2 24A446 row. It has
-   not been accepted upstream.
-2. No other source changes.
+## Additive RemoteCall integration
 
-Hardware validation:
+`Sources/RemoteCall/demo_target.{h,m}` and
+`Sources/RemoteCall/remotecall/{layout.h,duo_milestone.*,duo_worker_io.*}` are
+copied from upstream `demo/app/`. The only local change is an additive
+operation-callback API in `duo_milestone.h/.m`
+(`krw_duo_perform_operation` and `RCDuoRemote*` helpers) so Facet can run
+SpringBoard actions inside the same verified socket-only Duo session without
+altering the upstream carrier, KASLR or restore logic.
 
-- 2026-12-26, iPhone 18 Pro Max (`iPhone19,7`), iOS 27.0.1 build `24A446`.
-  `krw_init` resolved KASLR and brought up the H16 carrier; `krw_run_probe`
-  completed with `KRW PROBE PASS` (129.1 s). The test used the exact
-  `kernelcache.iphone19,7-24A446.im4p` in the app's `Library/Caches/Kernelcaches`
-  directory, matching the 24A446 kernelcache SHA-256 in the iPhone19,2 profile.
+Validation boundary:
 
-The upstream RemoteCall demo is not vendored.
+- Upstream Terminus `main-latest` Demo reached `READY` and its socket-only
+  RemoteCall was validated on the user's `iPhone19,7 / 24A446` in an earlier
+  offline-kernelcache run.
+- Facet's new build has only been host-built in this environment; it has not
+  been installed or run on a physical device.

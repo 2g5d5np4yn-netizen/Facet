@@ -7,15 +7,17 @@ typedef void (^FacetKRWFileLogBlock)(NSString *message);
 
 FOUNDATION_EXPORT void FacetKRWFileSetLogHandler(FacetKRWFileLogBlock _Nullable handler);
 
-/// Points the ANE carrier at a long-lived static address so a later free of
-/// the last written object cannot fault another process's ANE work.
-FOUNDATION_EXPORT void FacetKRWFileParkCarrier(void);
-
 /// Durable step log that survives kernel panics (fsync after every line).
 FOUNDATION_EXPORT void FacetKRWFileSetDurableLog(const char * _Nullable path);
 
-/// Finds this process and task through the exact 24A446 kernel layout and keeps
-/// the Terminus bulk-read session open for the following operations.
+/// Runs a real reversible kernel read/write/restore proof in Terminus's
+/// runtime scratch span. Requires an initialized Terminus KRW session.
+FOUNDATION_EXPORT int FacetKRWRunProbe(void);
+
+/// Finds this process and task through Terminus's derived PID-hash descriptor
+/// and the live proc_ro/task relationship. Opens a bulk read session only when
+/// the active Terminus carrier is ANE-direct; the persistent socket carrier is
+/// used directly without reactivating ANE.
 FOUNDATION_EXPORT int FacetKRWFilePrepare(void);
 
 /// Attempts a SpringBoard restart via SBSRelaunchAction/FBSSystemService

@@ -102,6 +102,14 @@ struct ToolsView: View {
                       title: L("Desktop Material & UI Presets"),
                       detail: L("Dock/Folder tinting, blur and clean UI presets"),
                       destination: AnyView(DesktopMaterialTool())),
+            ToolEntry(icon: "syringe",
+                      title: L("SpringBoard RemoteCall"),
+                      detail: L("Status bar, icons, dock, grid and debug overlay"),
+                      destination: AnyView(RemoteCallTool())),
+            ToolEntry(icon: "list.bullet.rectangle.portrait",
+                      title: L("SpringBoard Plists & Hidden Settings"),
+                      detail: L("Open hidden SpringBoard plists and toggles"),
+                      destination: AnyView(HiddenSpringBoardTool())),
         ]
     }
 

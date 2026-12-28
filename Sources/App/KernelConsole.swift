@@ -52,14 +52,13 @@ struct KernelConsole: View {
         var lines = [kernel.title, kernel.version, systemVersion,
                      "Facet: \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") (\(Bundle.main.object(forInfoDictionaryKey: "FacetBuildStamp") as? String ?? "unstamped"))",
                      "\(L("Terminus target")): \(terminus.targetLine)",
-                     "\(L("Terminus profile")): \(terminus.profileName ?? L("Not resolved"))",
+                     "\(L("Terminus carrier")): \(terminus.carrierName ?? L("Not resolved"))",
                      "\(L("Terminus status")): \(terminus.statusText)",
                      "\(L("File access")): \(krwAccess.state.label)",
                      "\(L("Activate on launch")): \(UserDefaults.standard.bool(forKey: KRWAccessManager.autoActivateKey))"]
         if let info = terminus.info {
             lines.append("\(L("Kernel base")): \(hex(info.kernelBase))")
             lines.append("\(L("Kernel slide")): \(hex(info.kernelSlide))")
-            lines.append("\(L("Capabilities")): \(String(format: "0x%llx", info.capabilities))")
         }
         if !terminus.lastError.isEmpty { lines.append("\(L("Last error")): \(terminus.lastError)") }
         if !krwAccess.lastMessage.isEmpty { lines.append("\(L("File access detail")): \(krwAccess.lastMessage)") }
@@ -69,14 +68,6 @@ struct KernelConsole: View {
             lines.append("=== \(L("Previous session log")) ===")
             let previousLines = terminus.previousSessionLog.split(separator: "\n").suffix(240)
             lines.append(contentsOf: previousLines.map(String.init))
-        }
-        var laraLog = ""
-        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
-           let text = try? String(contentsOf: docs.appendingPathComponent("Terminus-lara.log"), encoding: .utf8),
-           !text.isEmpty {
-            laraLog = text
-            lines.append("=== legacy lara diagnostic log (not used by this build) ===")
-            lines.append(contentsOf: text.split(separator: "\n").suffix(120).map(String.init))
         }
         return lines.joined(separator: "\n")
     }
@@ -107,12 +98,11 @@ struct KernelConsole: View {
 
             Section {
                 LabeledContent(L("Terminus target"), value: terminus.targetLine)
-                LabeledContent(L("Terminus profile"), value: terminus.profileName ?? L("Not resolved"))
+                LabeledContent(L("Terminus carrier"), value: terminus.carrierName ?? L("Not resolved"))
                 LabeledContent(L("Terminus status"), value: terminus.statusText)
                 if let info = terminus.info {
                     LabeledContent(L("Kernel base"), value: hex(info.kernelBase))
                     LabeledContent(L("Kernel slide"), value: hex(info.kernelSlide))
-                    LabeledContent(L("Capabilities"), value: String(format: "0x%llx", info.capabilities))
                 }
                 if !terminus.lastError.isEmpty {
                     LabeledContent(L("Last error"), value: terminus.lastError)
@@ -150,7 +140,7 @@ struct KernelConsole: View {
             } header: {
                 Text(L("Terminus kernel read/write"))
             } footer: {
-                Text(L("Terminus uses an exact device/build profile. Initialization resolves KASLR and prepares the ANE primitive, which can take a while. The probe only touches its scratch span and restores it. The session stays active until you close it."))
+                Text(L("Terminus derives the kernel layout from the exact kernelcache, resolves KASLR and selects the ANE or socket carrier dynamically. The probe only touches Terminus's scratch span and restores it. The session stays active until you close it."))
             }
 
             Section {
