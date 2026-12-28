@@ -115,6 +115,12 @@ struct RemoteCallTool: View {
                     }
                     .disabled(running)
                     Button {
+                        perform("floatingDock", [:], title: "Enable Floating Dock")
+                    } label: {
+                        Label("Enable Floating Dock", systemImage: "dock.rectangle")
+                    }
+                    .disabled(running)
+                    Button {
                         perform("debugOverlay", [:], title: "UIKit Debug Overlay")
                     } label: {
                         Label("Enable UIKit Debug Overlay", systemImage: "ladybug")

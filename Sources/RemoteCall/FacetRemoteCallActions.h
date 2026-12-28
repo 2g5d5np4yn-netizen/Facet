@@ -11,6 +11,7 @@ BOOL FacetRCActionHideIconLabels(RCDuoRemoteContext *remote, NSError **error);
 BOOL FacetRCActionDockColumns(RCDuoRemoteContext *remote, int count,
                               NSError **error);
 BOOL FacetRCActionUpsideDown(RCDuoRemoteContext *remote, NSError **error);
+BOOL FacetRCActionFloatingDock(RCDuoRemoteContext *remote, NSError **error);
 BOOL FacetRCActionGridAppSwitcher(RCDuoRemoteContext *remote, NSError **error);
 BOOL FacetRCActionDebugOverlay(RCDuoRemoteContext *remote, NSError **error);
 BOOL FacetRCActionPerformanceHUD(RCDuoRemoteContext *remote, int mode,

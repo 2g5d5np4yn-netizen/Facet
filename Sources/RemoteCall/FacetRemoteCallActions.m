@@ -268,6 +268,113 @@ BOOL FacetRCActionUpsideDown(RCDuoRemoteContext *remote, NSError **error) {
                     (uint64_t[]){methodSupported, impAlert}, 2, NULL, error);
 }
 
+BOOL FacetRCActionFloatingDock(RCDuoRemoteContext *remote, NSError **error) {
+    uint64_t clsLock =
+        FacetRCClass(remote, "SBCoverSheetPrimarySlidingViewController");
+    uint64_t clsDock = FacetRCClass(remote, "SBFloatingDockController");
+    uint64_t clsIcon = FacetRCClass(remote, "SBIconController");
+    uint64_t clsWorkspace = FacetRCClass(remote, "SBMainWorkspace");
+    if (!clsLock || !clsDock || !clsIcon || !clsWorkspace) {
+        if (error) *error = FacetRCActionError(
+            @"SpringBoard Floating Dock classes were unavailable");
+        return NO;
+    }
+    uint64_t selSupported = FacetRCSel(remote, "isFloatingDockSupported");
+    uint64_t selUtilities =
+        FacetRCSel(remote, "isFloatingDockUtilitiesSupported");
+    uint64_t selReturn1 = FacetRCSel(remote, "_canShowWhileLocked");
+    uint64_t methodSupported = 0, methodUtilities = 0, methodReturn1 = 0;
+    if (!FacetRCCall(remote, "class_getClassMethod",
+                     (uint64_t[]){clsDock, selSupported}, 2,
+                     &methodSupported, error) ||
+        !FacetRCCall(remote, "class_getClassMethod",
+                     (uint64_t[]){clsDock, selUtilities}, 2,
+                     &methodUtilities, error) ||
+        !FacetRCCall(remote, "class_getInstanceMethod",
+                     (uint64_t[]){clsLock, selReturn1}, 2, &methodReturn1,
+                     error) ||
+        !methodSupported || !methodUtilities || !methodReturn1) {
+        if (error && !*error) *error = FacetRCActionError(
+            @"SpringBoard Floating Dock support methods were unavailable");
+        return NO;
+    }
+    uint64_t impReturn1 = 0;
+    if (!FacetRCCall(remote, "method_getImplementation",
+                     (uint64_t[]){methodReturn1}, 1, &impReturn1, error) ||
+        !impReturn1)
+        return NO;
+    if (!FacetRCCall(remote, "method_setImplementation",
+                     (uint64_t[]){methodSupported, impReturn1}, 2, NULL,
+                     error) ||
+        !FacetRCCall(remote, "method_setImplementation",
+                     (uint64_t[]){methodUtilities, impReturn1}, 2, NULL,
+                     error))
+        return NO;
+    uint64_t workspace = 0, scene = 0, iconController = 0;
+    if (!FacetRCMsg(remote, clsWorkspace, "sharedInstance", 0, 0, 0, 0,
+                    &workspace, error) || !workspace ||
+        !FacetRCMsg(remote, workspace, "mainWindowScene", 0, 0, 0, 0,
+                    &scene, error) || !scene ||
+        !FacetRCMsg(remote, clsIcon, "sharedInstance", 0, 0, 0, 0,
+                    &iconController, error) || !iconController)
+        return NO;
+    uint64_t create = FacetRCSel(remote,
+        "createFloatingDockControllerForWindowScene:");
+    uint64_t responds = 0;
+    if (!FacetRCMsg(remote, iconController, "respondsToSelector:", create, 0,
+                    0, 0, &responds, error))
+        return NO;
+    uint64_t dockController = 0;
+    if (responds) {
+        if (!FacetRCMsg(remote, iconController,
+                        "createFloatingDockControllerForWindowScene:",
+                        scene, 0, 0, 0, &dockController, error))
+            return NO;
+    } else {
+        uint64_t homeScreenController = 0;
+        if (!FacetRCMsg(remote, scene, "homeScreenController", 0, 0, 0, 0,
+                        &homeScreenController, error) ||
+            !homeScreenController ||
+            !FacetRCMsg(remote, homeScreenController,
+                        "createFloatingDockControllerForWindowScene:",
+                        scene, 0, 0, 0, &dockController, error))
+            return NO;
+    }
+    if (!dockController) {
+        if (error) *error = FacetRCActionError(
+            @"SpringBoard did not create a Floating Dock controller");
+        return NO;
+    }
+    uint64_t sceneDelegate = 0, sceneContext = 0;
+    if (!FacetRCMsg(remote, scene, "delegate", 0, 0, 0, 0, &sceneDelegate,
+                    error) || !sceneDelegate ||
+        !FacetRCMsg(remote, sceneDelegate, "_sbWindowSceneContext", 0, 0, 0,
+                    0, &sceneContext, error) || !sceneContext ||
+        !FacetRCMsg(remote, sceneContext, "setFloatingDockController:",
+                    dockController, 0, 0, 0, NULL, error))
+        return NO;
+    uint64_t iconManager = 0, rootFolder = 0;
+    if (FacetRCMsg(remote, iconController, "iconManager", 0, 0, 0, 0,
+                   &iconManager, error) && iconManager &&
+        FacetRCMsg(remote, iconManager, "rootFolderController", 0, 0, 0, 0,
+                   &rootFolder, error) && rootFolder) {
+        uint64_t selDockListView = FacetRCSel(remote, "dockListView");
+        uint64_t hasDockView = 0;
+        if (FacetRCMsg(remote, rootFolder, "respondsToSelector:",
+                       selDockListView, 0, 0, 0, &hasDockView, error) &&
+            hasDockView) {
+            uint64_t dockView = 0, dockBackground = 0;
+            if (FacetRCMsg(remote, rootFolder, "dockListView", 0, 0, 0, 0,
+                           &dockView, error) && dockView &&
+                FacetRCMsg(remote, dockView, "superview", 0, 0, 0, 0,
+                           &dockBackground, error) && dockBackground)
+                (void)FacetRCMsg(remote, dockBackground, "setHidden:", 1, 0, 0,
+                                 0, NULL, error);
+        }
+    }
+    return YES;
+}
+
 BOOL FacetRCActionGridAppSwitcher(RCDuoRemoteContext *remote,
                                   NSError **error) {
     uint64_t clsDeck = FacetRCClass(remote, "SBDeckSwitcherModifier");

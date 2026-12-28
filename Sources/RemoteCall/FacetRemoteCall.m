@@ -103,6 +103,9 @@ FOUNDATION_EXPORT BOOL FacetRemoteCallExecute(NSString *action,
                 if ([action isEqualToString:@"upsideDown"]) {
                     return FacetRCActionUpsideDown(remote, operationError);
                 }
+                if ([action isEqualToString:@"floatingDock"]) {
+                    return FacetRCActionFloatingDock(remote, operationError);
+                }
                 if ([action isEqualToString:@"gridAppSwitcher"]) {
                     return FacetRCActionGridAppSwitcher(remote, operationError);
                 }

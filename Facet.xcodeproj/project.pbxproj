@@ -66,6 +66,7 @@
 		5191FC87F8FB7C197AC4FC3E /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C9EA04BB9ED402D14A5280A /* AppModel.swift */; };
 		51CBB4A54CAC8CA160EC990E /* kernel_layout.c in Sources */ = {isa = PBXBuildFile; fileRef = 1C1E647E339BCE553AB0E85B /* kernel_layout.c */; };
 		53B27E2918EC7DCE947FB7F7 /* Skins.swift in Sources */ = {isa = PBXBuildFile; fileRef = C685D06B7397B3980BE30198 /* Skins.swift */; };
+		587994CEA2045F2E6FFFEB82 /* VENDORED.md in Resources */ = {isa = PBXBuildFile; fileRef = 7075D539E2872CF5CD6A965E /* VENDORED.md */; };
 		594FFE25C3978B00760E2888 /* SpringBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A322D1426AB51228171DA31 /* SpringBoard.swift */; };
 		59E373C5ADAAC8A373C25C38 /* Hotd0gShim.m in Sources */ = {isa = PBXBuildFile; fileRef = 5C6EF8D3FCB244417293861E /* Hotd0gShim.m */; };
 		5A02F928E3576682AD040F5D /* krw_ane_read.m in Sources */ = {isa = PBXBuildFile; fileRef = C5D61B676DCA69F82CE8ADC3 /* krw_ane_read.m */; };
@@ -256,6 +257,7 @@
 		66CF5AAADCD4007CB0000E62 /* UPSTREAM_README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = UPSTREAM_README.md; sourceTree = "<group>"; };
 		6B5659DD4E202DD2B130BCFA /* Brand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Brand.swift; sourceTree = "<group>"; };
 		704445485714A5B1BB8DDA15 /* partial.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = partial.h; sourceTree = "<group>"; };
+		7075D539E2872CF5CD6A965E /* VENDORED.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = VENDORED.md; sourceTree = "<group>"; };
 		73D28630E1D6DECD785C8F68 /* StatusBarTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBarTool.swift; sourceTree = "<group>"; };
 		74D057257482A3097CB42855 /* Shims.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shims.swift; sourceTree = "<group>"; };
 		74DEF956E01DAC6728F07149 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
@@ -578,6 +580,7 @@
 			children = (
 				A69627D369971FA5469586EA /* LICENSE.txt */,
 				66CF5AAADCD4007CB0000E62 /* UPSTREAM_README.md */,
+				7075D539E2872CF5CD6A965E /* VENDORED.md */,
 				FC33280DE6330E11BE5A225D /* resources */,
 				B381F61C873A73B4428ED5BC /* sources */,
 				BD1415BDC9599BE85E9574EA /* third_party */,
@@ -842,6 +845,7 @@
 				353939E240B843BA9729B85E /* PrivacyInfo.xcprivacy in Resources */,
 				7574DA9FA6E14DE597BF31AF /* README.md in Resources */,
 				1CCC84B14665135FFADC15EE /* UPSTREAM_README.md in Resources */,
+				587994CEA2045F2E6FFFEB82 /* VENDORED.md in Resources */,
 				BB76FBFF01960E0F6B3999B9 /* ZIPFoundation-LICENSE.txt in Resources */,
 				32D303ED25F2F4ED8DED4421 /* read_h12_template.hwx in Resources */,
 				B5CA81DF50DEE4A81639FD79 /* read_h13_template.hwx in Resources */,
