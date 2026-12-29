@@ -14,6 +14,21 @@ English | [简体中文](CHANGELOG_ZH-CN.md)
 - WeType batch writes now hold the socket KRW carrier armed for the whole transaction (one ANE model load instead of one per file) — large skin packs apply far faster.
 - Socket KRW carrier arm/park hardening to avoid the `soclose → sbflush` kernel panic under memory pressure; `aned` model-cache leak fixed at the source via `purgeCompiledModel`.
 
+## [0.3.0] - 2026-12-28
+
+Initial KRW release — iOS/iPadOS 27.0–27.2.1 (subject to the exact kernelcache and ANE family).
+
+### Added
+
+- **Terminus KRW backend**: dynamic kernelcache layout derivation, KASLR cache, ANE/socket carrier selection and MTE pointer handling (upstream Terminus `ab98ffe`) — no static per-device kernel address or profile is stored. A reversible read/write/restore probe runs on Initialize; proc/fileglob/vnode/mount layout is validated before any write.
+- **System Font replacement** (KRW-backed): replace system fonts with iOS 27 font-cache compatibility, a real PingFang target, SFUI PostScript-name rewrite, and font-daemon restart.
+- **SpringBoard RemoteCall tool** over Terminus's Duo session: status-bar time format, hide icon labels, dock columns, Home grid, upside-down, grid App Switcher, UIKit debug overlay and performance HUD.
+- **SpringBoard plist / hidden-settings tool**, and **OTA block** (MobileAsset catalogue redirect + DNS block of Apple update servers) with profile export.
+
+### Fixed
+
+- KRW descriptor / write-count hardening to stop post-write panics; tools enable correctly once KRW is active.
+
 ## [0.2.6] - 2026-12-21
 
 ### Added
