@@ -73,9 +73,13 @@ typedef struct {
     void * _Nullable page;
     uint64_t kernelSocket;
     uint64_t savedQueue[6];
+    uint64_t pageAlias;
+    uint64_t scratchAddress;
     BOOL active;
     BOOL queueRestored;
     BOOL aneStopped;
+    BOOL armed;
+    uint32_t armHoldDepth;
     BOOL faulted;
 } KRWSocketCarrierState;
 
@@ -178,6 +182,8 @@ typedef struct {
 - (BOOL)supportsStableSocketCarrier;
 - (BOOL)isStableSocketCarrierActive;
 - (BOOL)openStableSocketCarrierWithError:(NSError **)error;
+- (BOOL)beginSocketArmHoldWithError:(NSError **)error;
+- (BOOL)endSocketArmHoldWithError:(NSError **)error;
 - (void)markStableSocketCarrierANEStopped;
 - (BOOL)socketCarrierReadAtAddress:(uint64_t)address
                            output:(void *)output

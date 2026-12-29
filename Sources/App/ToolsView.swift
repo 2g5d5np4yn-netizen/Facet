@@ -8,10 +8,17 @@ import SwiftUI
 
 struct ToolsView: View {
     @EnvironmentObject private var model: AppModel
+    /// The kernel-dependent tools stay locked until Terminus kernel read/write
+    /// is ready, so entering them never triggers a cold, memory-heavy init
+    /// (KASLR) on page appearance — the user initializes deliberately from the
+    /// Kernel console first.
+    @ObservedObject private var terminus = TerminusController.shared
+
+    private var krwReady: Bool { terminus.phase == .ready }
 
     // Each section's rows, sorted by localized title length (short → long) at render time.
     private var systemTools: [ToolEntry] {
-        ToolEntry.sortedByTitle([
+        var entries: [ToolEntry] = [
             ToolEntry(icon: "dot.radiowaves.left.and.right",
                       title: L("AirDrop"),
                       detail: L("Keep “Everyone” permanently without 10-min limit"),
@@ -60,7 +67,13 @@ struct ToolsView: View {
                       title: L("Call Recording Tones"),
                       detail: L("Silence the disclosure beeps"),
                       destination: AnyView(CallToneTool())),
-        ])
+        ]
+        // When KRW is ready, the real (Assets.car) icon tool is available, so
+        // hide the legacy WebClip/bookmark-based "Custom App Icons" entry.
+        if krwReady {
+            entries.removeAll { $0.title == L("Custom App Icons") }
+        }
+        return ToolEntry.sortedByTitle(entries)
     }
 
     private var utilityTools: [ToolEntry] {
@@ -86,10 +99,10 @@ struct ToolsView: View {
                       title: L("System Font Replacement"),
                       detail: L("Replace system fonts and Emoji"),
                       destination: AnyView(SystemFontTool())),
-            ToolEntry(icon: "nosign",
-                      title: L("System OTA Updates"),
-                      detail: L("Disable or restore iOS OTA automatic updates"),
-                      destination: AnyView(SystemOTATool())),
+            // System OTA Updates removed from the list: the block is ineffective
+            // on iOS 27 (wrong/managed-prefs path, cannot kill root daemons),
+            // which is the only platform where Facet's KRW runs. SystemOTATool
+            // is kept in the codebase for reference.
             ToolEntry(icon: "paintpalette",
                       title: L("System Accent Color"),
                       detail: L("Edit global system blue/green/red accent colors in place"),
@@ -110,22 +123,35 @@ struct ToolsView: View {
                       title: L("SpringBoard Plists & Hidden Settings"),
                       detail: L("Open hidden SpringBoard plists and toggles"),
                       destination: AnyView(HiddenSpringBoardTool())),
+            ToolEntry(icon: "keyboard",
+                      title: L("WeType Input Method Skin"),
+                      detail: L("Recolor keys (light/dark), replace icons & import skin packages"),
+                      destination: AnyView(WeTypeSkinTool())),
+            ToolEntry(icon: "app.gift",
+                      title: L("Modify App Icon"),
+                      detail: L("Rebuild an app's Assets.car icon (diagnostics)"),
+                      destination: AnyView(CarIconTool())),
         ]
     }
 
     var body: some View {
         List {
-            Section(L("System Utilities")) {
-                NavigationLink {
-                    KernelConsole()
-                } label: {
-                    ToolRow(icon: "terminal",
-                            title: L("Kernel console"),
-                            detail: L("Terminus kernel read/write, KASLR status and events"))
-                }
+            // Terminus kernel read/write only exists on iOS 27+. On earlier
+            // systems there is nothing to initialize, so the whole KRW toolset
+            // is hidden rather than shown as permanently un-initializable.
+            if #available(iOS 27.0, *) {
+                Section(L("System Utilities")) {
+                    NavigationLink {
+                        KernelConsole()
+                    } label: {
+                        ToolRow(icon: "terminal",
+                                title: L("Kernel console"),
+                                detail: L("Terminus kernel read/write, KASLR status and events"))
+                    }
 
-                ForEach(previewSystemTools) { tool in
-                    toolRow(tool)
+                    ForEach(previewSystemTools) { tool in
+                        gatedToolRow(tool)
+                    }
                 }
             }
 
@@ -152,6 +178,31 @@ struct ToolsView: View {
             }
         }
         .navigationTitle(Brand.name)
+    }
+
+    /// A kernel-dependent tool row: navigable only once Terminus KRW is ready;
+    /// otherwise shown disabled with a lock and a hint to initialize first.
+    @ViewBuilder
+    private func gatedToolRow(_ tool: ToolEntry) -> some View {
+        if krwReady {
+            toolRow(tool)
+        } else {
+            HStack(spacing: 14) {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34)
+                    .facetGlassSurface(cornerRadius: 10)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tool.title).font(.body).foregroundStyle(.secondary)
+                    Text(L("Initialize kernel read/write in the Kernel console first."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+            .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder

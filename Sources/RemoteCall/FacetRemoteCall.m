@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #import "FacetRemoteCall.h"
 #import "FacetRemoteCallActions.h"
 #import "demo_target.h"
@@ -8,8 +9,12 @@
 #import <dispatch/dispatch.h>
 
 static NSError *FacetRCError(NSInteger code, NSString *message) {
+    // Localize the fixed messages through the app's Localizable.strings. A
+    // dynamic or already-formatted string simply has no key and falls back to
+    // itself (English), which is the desired behavior.
+    NSString *localized = NSLocalizedString(message, nil);
     return [NSError errorWithDomain:@"Facet.RemoteCall" code:code
-                           userInfo:@{NSLocalizedDescriptionKey: message}];
+                           userInfo:@{NSLocalizedDescriptionKey: localized}];
 }
 
 static BOOL FacetRCWithWorker(krw_log_block_t logger,
@@ -26,7 +31,11 @@ static BOOL FacetRCWithWorker(krw_log_block_t logger,
     }
     if (!RCDemoCurrentLayout()) {
         NSString *layoutError = nil;
-        if (!RCDemoResolveTarget(&layoutError)) {
+        BOOL held = krw_uses_socket_carrier() &&
+            krw_socket_arm_hold_begin() == KRWStatusOK;
+        BOOL resolved = RCDemoResolveTarget(&layoutError);
+        if (held) (void)krw_socket_arm_hold_end();
+        if (!resolved) {
             if (error) *error = FacetRCError(3,
                 layoutError ?: @"RemoteCall layout resolution failed");
             return NO;
@@ -121,9 +130,16 @@ FOUNDATION_EXPORT BOOL FacetRemoteCallExecute(NSString *action,
                         remote, [params[@"columns"] intValue],
                         [params[@"rows"] intValue], operationError);
                 }
+                if ([action isEqualToString:@"pageFlip"]) {
+                    return FacetRCActionPageFlip(remote, operationError);
+                }
+                if ([action isEqualToString:@"pageFlipReset"]) {
+                    return FacetRCActionPageFlipReset(remote, operationError);
+                }
                 if (operationError) {
                     *operationError = FacetRCError(8,
-                        [NSString stringWithFormat:@"unknown action %@", action]);
+                        [NSString stringWithFormat:
+                            NSLocalizedString(@"unknown action %@", nil), action]);
                 }
                 return NO;
             }, logger, inner);

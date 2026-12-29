@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #ifndef KRW_REMOTECALL_LAYOUT_H
 #define KRW_REMOTECALL_LAYOUT_H
 

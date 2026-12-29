@@ -152,6 +152,35 @@ static void KRWRemoveHeldObject(NSMutableArray *objects, id object) {
     if (index != NSNotFound) [objects removeObjectAtIndex:index];
 }
 
+// Best-effort: ask aned (via _ANEClient) to purge the on-disk compiled/patched
+// copy of a one-shot model so its DataVault cache does not leak orphan .hwx.
+// Resolves the selector once against the live client; a no-op if unavailable or
+// on any exception, so it never affects correctness of the KRW primitive.
+static void KRWPurgeCompiledModel(id client, id model, id options,
+                                  unsigned int qos) {
+    if (!client || !model) return;
+    static SEL purgeSel;        // resolved once; 4-arg (…:options:qos:error:)
+    static SEL purgeSel1;       // resolved once; 1-arg (purgeCompiledModel:)
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SEL s4 = NSSelectorFromString(
+            @"purgeCompiledModel:options:qos:error:");
+        if ([client respondsToSelector:s4]) purgeSel = s4;
+        SEL s1 = NSSelectorFromString(@"purgeCompiledModel:");
+        if ([client respondsToSelector:s1]) purgeSel1 = s1;
+    });
+    @try {
+        if (purgeSel) {
+            NSError *purgeError = nil;
+            ((BOOL (*)(id, SEL, id, id, unsigned int, NSError **))objc_msgSend)(
+                client, purgeSel, model, options, qos, &purgeError);
+        } else if (purgeSel1) {
+            ((void (*)(id, SEL, id))objc_msgSend)(client, purgeSel1, model);
+        }
+    } @catch (__unused NSException *exception) {
+    }
+}
+
 static NSError *KRWTransportError(NSInteger code, NSString *description) {
     return [NSError errorWithDomain:KRWTransportErrorDomain code:code
         userInfo:@{NSLocalizedDescriptionKey: description ?: @"ANE transport error"}];
@@ -450,6 +479,16 @@ static BOOL KRWDirectLoadClonedModel(
                 handleAfter = ((uint64_t (*)(id, SEL))objc_msgSend)(
                     ticket.model, _handleSelector);
                 if (handleAfter == 0) {
+                    // Ask aned to purge its own compiled/patched copy of this
+                    // one-shot model before we drop our references, so the
+                    // com.apple.aned DataVault cache does not accumulate orphan
+                    // .hwx files (each KRW primitive loads a unique model).
+                    // Guarded by respondsToSelector:, so it is a safe no-op on
+                    // an OS whose _ANEClient lacks the purge call; aned deletes
+                    // with correct cache/clonefile accounting, unlike unlinking
+                    // the DataVault behind its back.
+                    KRWPurgeCompiledModel(_client, ticket.model, ticket.options,
+                                          _qos);
                     KRWRemoveHeldObject(_heldObjects, ticket.url);
                     KRWRemoveHeldObject(_heldObjects, ticket.model);
                     KRWRemoveHeldObject(_heldObjects, ticket.options);

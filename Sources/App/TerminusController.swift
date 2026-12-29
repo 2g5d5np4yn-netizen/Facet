@@ -286,6 +286,47 @@ final class TerminusController: ObservableObject {
         }
     }
 
+    /// Imports a kernelcache the user selected from Files into the exact cache
+    /// path Terminus checks before falling back to the HTTP-range download.
+    /// This is the escape hatch for devices or networks where the range
+    /// download of the exact-build kernelcache cannot complete.
+    func importKernelcache(from source: URL) -> (ok: Bool, message: String) {
+        func sysctlString(_ name: String) -> String {
+            var size = 0
+            guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 1 else { return "" }
+            var buffer = [CChar](repeating: 0, count: size)
+            guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return "" }
+            return String(cString: buffer)
+        }
+        let machine = sysctlString("hw.machine")
+        let build = sysctlString("kern.osversion")
+        guard !machine.isEmpty, !build.isEmpty else {
+            return (false, L("Could not read this device's model and build."))
+        }
+        guard let data = try? Data(contentsOf: source), data.count >= (1 << 20) else {
+            return (false, L("The selected file is too small to be a kernelcache."))
+        }
+        // Soft format sanity check: an IPSW/OTA kernelcache is IM4P-wrapped.
+        let head = data.prefix(64)
+        if head.range(of: Data("IM4P".utf8)) == nil {
+            append("KASLR manual import warning: no IM4P marker; importing anyway")
+        }
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = caches.appendingPathComponent("Kernelcaches", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dest = dir.appendingPathComponent("kernelcache.\(machine)-\(build).im4p")
+        do {
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: source, to: dest)
+        } catch {
+            return (false, error.localizedDescription)
+        }
+        append("KASLR manual kernelcache imported: \(dest.lastPathComponent) (\(data.count) bytes)")
+        return (true, String(format: L("Imported kernelcache for %@ / %@. Initialize kernel read/write to use it."), machine, build))
+    }
+
     private func append(_ line: String) {
         lines.append(line)
         let stamped = "[\(Self.logTime.string(from: Date()))] \(line)\n"

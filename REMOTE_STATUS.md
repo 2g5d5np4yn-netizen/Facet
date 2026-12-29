@@ -88,3 +88,60 @@
 - The additive generic RemoteCall helpers are local to Facet and have not been
   submitted upstream.
 - Do not push to GitHub or publish releases from the remote environment.
+
+## APFS ownership primitive (`FacetKRWFileOwn*`)
+
+- Confirmed local lara `apfs.m` layout: `apfs_fsnode.ino=0x08`,
+  `uid=0x80`, `gid=0x84`, `mode=0x88`; `vnode.v_data=0xe0`.
+- Confirmed 24A446 profile offsets match FilzaJailed27's iOS 26/27 table:
+  `proc.p_fd=0xd0`, `fd_ofiles=0x28` (Facet uses combined `proc+0xf8`),
+  `fd_cdir=0x48` (combined `proc+0x118`), `fileproc.fp_glob=0x10`,
+  `fileglob.fg_data=0x38`, `vnode.v_data=0xe0`, `v_writecount=0xb0`,
+  `v_mount=0xd8`.
+- Added `FacetKRWFileOwnRead`, `FacetKRWFileOwnPath` and
+  `FacetKRWFileOwnTree` to `FacetKRWFile.h/.m`:
+  - resolves vnode via open() descriptor, chdir `fd_cdir`, or parent vnode
+    name-cache fallback;
+  - validates kernel inode/uid/gid/mode against `lstat()` before any write;
+  - writes the 8-byte uid/gid owner word through Terminus `krw_kwritebuf`
+    (no split 32-bit writes), verifies both kernel readback and `lstat()`;
+  - refuses symlinks, non-APFS/read-only volumes, protected roots, and
+    `_CodeSignature` / `SC_Info`;
+  - tree walker skips `_CodeSignature` / `SC_Info` and symlinks.
+- This is the DAC bypass primitive needed before wiring real app-bundle
+  `Assets.car` / loose PNG icon replacement; no bundle asset writer has been
+  enabled yet.
+
+## Socket carrier safe-state (arm/park)
+
+- `krw_socket.m` now parks the original six receive-queue words with byte
+  count zero at the end of socket setup and after every public socket
+  read/write exit (including failure/rollback paths). The fake M_EXT mbuf is
+  re-armed at operation entry and `_socket.armed` prevents duplicate toggling.
+- `_socket` retains `pageAlias` and `scratchAddress` for re-arming.
+- Nested read/write calls inside a write operation share the outer arm state;
+  standalone `krw_kwrite64_exact_noreadback` also wraps its store-chunk call.
+- Build succeeds (`** BUILD SUCCEEDED **`). No `iphone-cli` or connected device
+  was available in this session, so hardware arm→read→park→arm→write→park
+  validation remains for the device side.
+
+## Arm-hold read sessions and aned orphan cleanup
+
+- Added `krw_socket_arm_hold_begin()` / `krw_socket_arm_hold_end()` and
+  `_socket.armHoldDepth`: a held socket stays armed across multiple public
+  reads/writes and is parked when the outer hold ends.
+- `duo_milestone.m` `RCReadSessionBegin/End` now send a real read-session
+  request to the worker on socket targets; the worker holds the socket armed
+  for the whole read-dense RemoteCall section and parks on end/disconnect.
+  `RCDemoResolveTarget` is also wrapped in one hold.
+- Facet file setup, APFS `OwnRead` and `OwnOneUnsafe` use the hold API around
+  their read-heavy chains, reducing one-arm-per-8-byte-read behavior.
+- Added `FacetKRWFileCleanAnedOrphanCache`: scans
+  `/private/var/mobile/Library/Caches/com.apple.aned` and
+  `/private/var/tmp/com.apple.aned`, temporarily chowns directories to mobile
+  through the APFS ownership primitive, unlinks orphan `.hwx` files older
+  than five minutes, and restores directory ownership. `AnedCacheCleaner`
+  runs it after sandbox activation (6-hour gate, 30-minute periodic retry
+  timer).
+- Build succeeds (`** BUILD SUCCEEDED **`). Hardware validation of the new
+  arm-hold session and `.hwx` cleanup still requires the device side.

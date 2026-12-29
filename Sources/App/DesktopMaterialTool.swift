@@ -35,7 +35,9 @@ struct DesktopMaterialTool: View {
         })
     }
 
-    @State private var selectedTarget: MaterialSurfaceTarget = .dock
+    // Default to a target that is still effective on iOS 27 (dock/folder are
+    // filtered out of the picker).
+    @State private var selectedTarget: MaterialSurfaceTarget = .folderBlur
     @State private var tintColor: Color = .blue
     @State private var blurRadius: Double = 30
     @State private var hasTintChanges = false
@@ -240,7 +242,9 @@ struct DesktopMaterialTool: View {
     private var tintingSections: some View {
         Section {
             Picker(L("Target"), selection: $selectedTarget) {
-                ForEach(MaterialSurfaceTarget.allCases) { target in
+                // dock/folder-icon tinting is a no-op on iOS 27 (Liquid Glass),
+                // so they are not offered.
+                ForEach(MaterialSurfaceTarget.allCases.filter { $0 != .dock && $0 != .folder }) { target in
                     Label(target.title, systemImage: target.systemIcon).tag(target)
                 }
             }
@@ -333,11 +337,19 @@ struct DesktopMaterialTool: View {
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
     }
 
+    /// Presets that are no-ops on iOS 27: the dock, folder-icon and passcode
+    /// backgrounds became Liquid Glass / hardcoded composite layers, so their
+    /// recipe files are dead (file-zero has no visible effect). Hidden from the
+    /// list; the catalog entries stay in code for reference / older systems.
+    private static let ineffectivePresetIDs: Set<String> = [
+        "hide_dock_bg", "clear_folder_bg", "clear_passcode_bg",
+    ]
+
     @ViewBuilder
     private var presetSections: some View {
         ForEach(UIMaterialPresetCatalog.sections) { section in
             Section {
-                ForEach(section.presets) { preset in
+                ForEach(section.presets.filter { !Self.ineffectivePresetIDs.contains($0.id) }) { preset in
                     let isOn = enabledPresetIDs.contains(preset.id)
                     let wasApplied = appliedPresetIDs.contains(preset.id)
                     let isPending = isOn != wasApplied

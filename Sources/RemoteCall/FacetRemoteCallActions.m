@@ -1,6 +1,24 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #import "FacetRemoteCallActions.h"
 
 #import <string.h>
+#import <dlfcn.h>
+
+// RCDuoClass resolves a class by calling objc_getClass() in *this* process and
+// translating the shared-cache address into SpringBoard's mapping. That only
+// works for frameworks already loaded here, so SpringBoard's own classes
+// (SBIconController, SBHIconManager, …) need their private frameworks dlopen'd
+// into Facet first. RCDuoClass preloads Foundation/UIKit/QuartzCore but not
+// these; load them once on demand.
+static void FacetRCEnsureSpringBoardClasses(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dlopen("/System/Library/PrivateFrameworks/SpringBoard.framework/SpringBoard",
+               RTLD_LAZY | RTLD_LOCAL);
+        dlopen("/System/Library/PrivateFrameworks/SpringBoardHome.framework/SpringBoardHome",
+               RTLD_LAZY | RTLD_LOCAL);
+    });
+}
 
 static NSError *FacetRCActionError(NSString *message) {
     return [NSError errorWithDomain:@"Facet.RemoteCall" code:100
@@ -589,4 +607,108 @@ BOOL FacetRCActionHomeScreenGrid(RCDuoRemoteContext *remote, int columns,
                              NULL, error);
     }
     return YES;
+}
+
+// Experimental, one-shot "home screen page flip": spins the SpringBoard icon
+// view a full turn around its Y axis. There is no persistent per-swipe hook
+// (that needs code injection), so this plays once per call. Floats cannot ride
+// the integer-register remote call, so animation scalars are built as NSNumbers
+// from strings and assigned through KVC.
+// Experimental "3D home screen": gives the icon area a static perspective tilt
+// so pages slide past at an angle. A real per-swipe page transition would need
+// a per-frame scroll hook (injected code), which is not available; this is the
+// closest no-hook visual. Perspective + rotation are set through Core
+// Animation's KVC sub-keys, so no CATransform3D struct has to cross the
+// integer-only remote call. Reverts on respring.
+static uint64_t FacetRCHomeFolderViewLayer(RCDuoRemoteContext *remote,
+                                           NSError **error) {
+    FacetRCEnsureSpringBoardClasses();
+    // Diagnostic: on failure the error reports every hop's value so the break
+    // point is visible from the RemoteCall log.
+    uint64_t clsIcon = FacetRCClass(remote, "SBIconController");
+    uint64_t iconController = 0, host = 0, rootFC = 0, folderView = 0;
+    uint64_t respondsMgr = 0;
+    if (clsIcon)
+        FacetRCMsg(remote, clsIcon, "sharedInstance", 0, 0, 0, 0,
+                   &iconController, error);
+    if (iconController) {
+        uint64_t selMgr = FacetRCSel(remote, "iconManager");
+        if (selMgr &&
+            FacetRCMsg(remote, iconController, "respondsToSelector:", selMgr, 0, 0,
+                       0, &respondsMgr, error) && respondsMgr) {
+            FacetRCMsg(remote, iconController, "iconManager", 0, 0, 0, 0, &host, error);
+        }
+        if (!host) host = iconController;
+        FacetRCMsg(remote, host, "rootFolderController", 0, 0, 0, 0, &rootFC, error);
+        if (!rootFC)
+            FacetRCMsg(remote, host, "_rootFolderController", 0, 0, 0, 0, &rootFC, error);
+    }
+    const char *sels[] = { "folderView", "rootFolderView", "contentView", NULL };
+    if (rootFC) {
+        for (int i = 0; sels[i] && !folderView; i++) {
+            uint64_t selName = FacetRCSel(remote, sels[i]);
+            uint64_t responds = 0;
+            if (selName &&
+                FacetRCMsg(remote, rootFC, "respondsToSelector:", selName, 0, 0, 0,
+                           &responds, error) && responds) {
+                FacetRCMsg(remote, rootFC, sels[i], 0, 0, 0, 0, &folderView, error);
+            }
+        }
+    }
+    uint64_t layer = 0;
+    if (folderView)
+        FacetRCMsg(remote, folderView, "layer", 0, 0, 0, 0, &layer, error);
+    if (!layer && error) {
+        *error = FacetRCActionError([NSString stringWithFormat:
+            @"home container miss: cls=%d ctrl=0x%llx mgr?=%llu host=0x%llx "
+             "rootFC=0x%llx folderView=0x%llx",
+            clsIcon != 0, (unsigned long long)iconController, respondsMgr,
+            (unsigned long long)host, (unsigned long long)rootFC,
+            (unsigned long long)folderView]);
+    }
+    return layer;
+}
+
+static BOOL FacetRCSetLayerKeyPathNumber(RCDuoRemoteContext *remote,
+                                         uint64_t layer, const char *keyPath,
+                                         const char *decimalString,
+                                         NSError **error) {
+    uint64_t clsNum = FacetRCClass(remote, "NSDecimalNumber");
+    uint64_t str = RCDuoRemoteCreateString(remote, decimalString, error);
+    uint64_t kp = RCDuoRemoteCreateString(remote, keyPath, error);
+    uint64_t num = 0;
+    if (!clsNum || !str || !kp ||
+        !FacetRCMsg(remote, clsNum, "decimalNumberWithString:", str, 0, 0, 0,
+                    &num, error) || !num)
+        return NO;
+    return FacetRCMsg(remote, layer, "setValue:forKeyPath:", num, kp, 0, 0,
+                      NULL, error);
+}
+
+BOOL FacetRCActionPageFlip(RCDuoRemoteContext *remote, NSError **error) {
+    uint64_t layer = FacetRCHomeFolderViewLayer(remote, error);
+    if (!layer) {
+        if (error && !*error) *error = FacetRCActionError(
+            @"Could not reach the Home Screen icon container");
+        return NO;
+    }
+    // Perspective first so the rotation reads as depth, then a gentle Y tilt.
+    BOOL ok = FacetRCSetLayerKeyPathNumber(remote, layer,
+                "sublayerTransform.m34", "-0.0018", error);
+    ok = FacetRCSetLayerKeyPathNumber(remote, layer,
+                "sublayerTransform.rotation.y", "0.32", error) && ok;
+    if (!ok && error && !*error)
+        *error = FacetRCActionError(@"Could not apply the 3D transform");
+    return ok;
+}
+
+// Resets the Home Screen transform without a respring.
+BOOL FacetRCActionPageFlipReset(RCDuoRemoteContext *remote, NSError **error) {
+    uint64_t layer = FacetRCHomeFolderViewLayer(remote, error);
+    if (!layer) return NO;
+    BOOL ok = FacetRCSetLayerKeyPathNumber(remote, layer,
+                "sublayerTransform.rotation.y", "0", error);
+    ok = FacetRCSetLayerKeyPathNumber(remote, layer,
+                "sublayerTransform.m34", "0", error) && ok;
+    return ok;
 }

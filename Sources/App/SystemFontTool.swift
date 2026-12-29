@@ -517,6 +517,14 @@ struct SystemFontTool: View {
     @State private var showingRestoreFontsConfirm = false
     @State private var needsSpringBoardRefresh = false
     @State private var refreshSummaryTitle = ""
+    // Font library: live preview text (rendered in each font's own glyphs) and
+    // a search filter for large imported libraries.
+    @State private var previewText = SystemFontTool.defaultPreviewText
+    @State private var fontSearch = ""
+
+    /// Default per-font preview string (WCPulse's): one line covering a Chinese
+    /// word, full-width punctuation, lowercase Latin and digits.
+    static let defaultPreviewText = "一个我爱的字体小预览：（abc123）"
 
     private var currentTargetSize: Int64 {
         targetSizes[target] ?? 0
@@ -524,6 +532,12 @@ struct SystemFontTool: View {
 
     private var isBusy: Bool {
         isApplying || krwAccess.busy
+    }
+
+    private var filteredLocalFonts: [ImportedLocalFont] {
+        let q = fontSearch.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return catalog.localFonts }
+        return catalog.localFonts.filter { $0.name.lowercased().contains(q) }
     }
 
     private var bottomBarMode: ToolActionBottomBar.Mode {
@@ -601,16 +615,36 @@ struct SystemFontTool: View {
                     Button {
                         showingImporter = true
                     } label: {
-                        Label(L("Import Local Font (.ttf / .ttc / .otf)"), systemImage: "plus.circle.fill")
+                        Label(L("Import Local Fonts (.ttf / .ttc / .otf)"), systemImage: "plus.circle.fill")
                     }
                     .disabled(isBusy)
 
+                    if !catalog.localFonts.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "character.cursor.ibeam").foregroundStyle(.secondary)
+                            TextField(L("Preview text"), text: $previewText)
+                                .autocorrectionDisabled()
+                            if !previewText.isEmpty {
+                                Button { previewText = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                            }
+                        }
+                        if catalog.localFonts.count > 6 {
+                            HStack(spacing: 8) {
+                                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                                TextField(L("Search fonts"), text: $fontSearch)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
+                        }
+                    }
+
                     if catalog.localFonts.isEmpty {
-                        Text(L("Import a font file to preview and apply it."))
+                        Text(L("Import font files to preview and apply them. You can import many at once."))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(catalog.localFonts) { font in
+                        ForEach(filteredLocalFonts) { font in
                             localFontRow(font)
                                 .swipeActions {
                                     Button(role: .destructive) {
@@ -623,9 +657,11 @@ struct SystemFontTool: View {
                         }
                     }
                 } header: {
-                    Text(L("Local Fonts"))
+                    Text(catalog.localFonts.isEmpty
+                         ? L("Local Fonts")
+                         : L("Local Fonts") + " (\(filteredLocalFonts.count)/\(catalog.localFonts.count))")
                 } footer: {
-                    Text(L("Select a target above, then tap Apply on any font. Swipe left to delete an imported font."))
+                    Text(L("Each row renders the preview text in that font. Select a target above, then tap Apply on any font. Swipe left to delete."))
                 }
 
                 ForEach(catalog.repos) { repo in
@@ -720,23 +756,29 @@ struct SystemFontTool: View {
         .fileImporter(
             isPresented: $showingImporter,
             allowedContentTypes: Self.fontTypes,
-            allowsMultipleSelection: false
+            allowsMultipleSelection: true
         ) { result in
             switch result {
             case .success(let urls):
-                guard let url = urls.first else { return }
-                do {
-                    try catalog.importLocalFont(from: url)
+                guard !urls.isEmpty else { return }
+                var ok = 0
+                var lastError: String?
+                for url in urls {
+                    do { try catalog.importLocalFont(from: url); ok += 1 }
+                    catch { lastError = error.localizedDescription }
+                }
+                if ok > 0 {
                     feedback = ToolOperationFeedback(
                         kind: .info,
-                        title: String(format: L("Imported font: %@"), url.lastPathComponent)
-                    )
-                } catch {
+                        title: urls.count == 1
+                            ? String(format: L("Imported font: %@"), urls[0].lastPathComponent)
+                            : String(format: L("Imported %d fonts"), ok),
+                        detail: lastError)
+                } else {
                     feedback = ToolOperationFeedback(
                         kind: .error,
                         title: L("Could not import font"),
-                        detail: error.localizedDescription
-                    )
+                        detail: lastError)
                 }
             case .failure(let error):
                 feedback = ToolOperationFeedback(
@@ -825,10 +867,10 @@ struct SystemFontTool: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                Text(L("AaBbCc 123456 字体预览"))
-                    .font(catalog.previewFont(forPath: font.path, size: 13))
+                Text(previewText.isEmpty ? Self.defaultPreviewText : previewText)
+                    .font(catalog.previewFont(forPath: font.path, size: 15))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .truncationMode(.tail)
 
                 Text(metaLine)
@@ -1136,10 +1178,33 @@ struct SystemFontTool: View {
         }
     }
 
+    /// The UPM and cached line-box metrics to fit the imported font to. These
+    /// are read from the actual on-device original font when it is available,
+    /// so the fit stays correct across iOS 27.x builds instead of relying on
+    /// constants measured from a single build; the per-target constants are
+    /// only a fallback when the original cannot be read.
+    nonisolated private static func effectiveMetrics(for target: SystemFontTarget)
+        -> (upm: Double, ascent: Double, descent: Double) {
+        let fallback = (upm: target.originalUPM, ascent: target.cachedAscent, descent: target.cachedDescent)
+        let original: Data?
+        switch target {
+        case .regular, .mono, .italic: original = SystemFontTemplateStore.originalSFUI()
+        case .chinese: original = SystemFontTemplateStore.originalPingFangUI()
+        case .emoji: return fallback
+        }
+        guard let original else { return fallback }
+        let sfnt = SystemFontPorter.tag(original, 0) == "ttcf"
+            ? SystemFontPorter.ByteReader(data: original, offset: 12).u32() : 0
+        guard let m = SystemFontPorter.verticalMetrics(original, sfntOffset: sfnt),
+              m.unitsPerEm > 0, m.ascent > 0, m.descent < 0 else { return fallback }
+        return (upm: Double(m.unitsPerEm), ascent: Double(m.ascent), descent: Double(abs(m.descent)))
+    }
+
     nonisolated private static func prepareFontData(raw: Data, for target: SystemFontTarget) -> Result<Data, FontPrepareError> {
         if target == .regular { _ = SystemFontTemplateStore.originalSFUI() }
         if target == .chinese { _ = SystemFontTemplateStore.originalPingFangUI() }
 
+        let metrics = effectiveMetrics(for: target)
         let limit = targetFileSize(target)
         if target == .emoji {
             if limit > 0, Int64(raw.count) > limit {
@@ -1156,24 +1221,37 @@ struct SystemFontTool: View {
         if target == .chinese {
             candidate = SystemFontPorter.pingFangCollection(
                 from: raw,
-                fitTarget: (upm: Int(target.originalUPM), ascent: target.cachedAscent, descent: target.cachedDescent)
+                fitTarget: (upm: Int(metrics.upm), ascent: metrics.ascent, descent: metrics.descent)
             )
         } else if target == .regular {
-            // Lara-style: use the original SFUI variable font as the skeleton
-            // so names, all fvar instances and weights resolve; inject the
-            // scaled imported glyphs instead of rebuilding a static one-face SFUI.
-            guard let template = SystemFontTemplateStore.originalSFUI(),
-                  let patched = SystemFontPorter.laraPort(
-                    source: raw, template: template, targetUPM: Int(target.originalUPM),
-                    cachedAscent: target.cachedAscent, cachedDescent: target.cachedDescent
-                  ) else {
+            // Use the original SFUI variable font as the skeleton so names, all
+            // fvar instances and weights resolve; inject the imported glyphs.
+            guard let template = SystemFontTemplateStore.originalSFUI() else {
                 return .failure(.message(L("Original system font backup is unavailable; reboot once and try again.")))
             }
-            candidate = patched
+            // Prefer the vendored lara-compatible font patcher (FontPatcher):
+            // it keeps SFUI's fvar/STAT identity and names, scales the imported
+            // glyphs/metrics to the system UPM, and drops hinting / glyph-index
+            // tables that would corrupt rendering — robust for old or unusual
+            // source fonts. Fall back to the in-tree laraPort if it cannot adapt
+            // this source.
+            var patchError: NSString?
+            var patchNote: NSString?
+            if let adapted = fontpatch_adapt(template, raw, &patchError, &patchNote),
+               !adapted.isEmpty {
+                candidate = adapted
+            } else if let patched = SystemFontPorter.laraPort(
+                        source: raw, template: template, targetUPM: Int(metrics.upm),
+                        cachedAscent: metrics.ascent, cachedDescent: metrics.descent) {
+                candidate = patched
+            } else {
+                return .failure(.message(
+                    (patchError as String?) ?? String(format: L("Could not prepare font for %@"), target.title)))
+            }
         } else if var ported = SystemFontPorter.port(raw, options: target.portOptions(for: raw)) {
             if SystemFontPorter.fitToCachedLineBox(
-                &ported, targetUPM: Int(target.originalUPM), cachedAscent: target.cachedAscent,
-                cachedDescent: target.cachedDescent, cjkOnly: false
+                &ported, targetUPM: Int(metrics.upm), cachedAscent: metrics.ascent,
+                cachedDescent: metrics.descent, cjkOnly: false
             ) != nil {
                 candidate = ported
             }

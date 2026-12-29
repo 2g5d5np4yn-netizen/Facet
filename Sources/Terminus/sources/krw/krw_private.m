@@ -213,6 +213,49 @@ BOOL krw_uses_socket_carrier(void) {
     }
 }
 
+int krw_socket_arm_hold_begin(void) {
+    NSRecursiveLock *lock = KRWAPILock();
+    [lock lock];
+    @try {
+        KRWContext *context = KRWAPIContext();
+        if (!context.primitiveActive ||
+            ![context isStableSocketCarrierActive]) {
+            return KRWAPISetError(KRWStatusNotReady,
+                @"socket arm hold requires an active socket carrier");
+        }
+        NSError *error = nil;
+        if (![context beginSocketArmHoldWithError:&error]) {
+            return KRWAPISetError(KRWStatusPrimitiveFailed,
+                error.localizedDescription ?: @"socket arm hold begin failed");
+        }
+        KRWAPIClearError();
+        return KRWStatusOK;
+    } @finally {
+        [lock unlock];
+    }
+}
+
+int krw_socket_arm_hold_end(void) {
+    NSRecursiveLock *lock = KRWAPILock();
+    [lock lock];
+    @try {
+        KRWContext *context = KRWAPIContext();
+        if (!context) {
+            return KRWAPISetError(KRWStatusNotReady,
+                @"socket arm hold end without a context");
+        }
+        NSError *error = nil;
+        if (![context endSocketArmHoldWithError:&error]) {
+            return KRWAPISetError(KRWStatusPrimitiveFailed,
+                error.localizedDescription ?: @"socket arm hold end failed");
+        }
+        KRWAPIClearError();
+        return KRWStatusOK;
+    } @finally {
+        [lock unlock];
+    }
+}
+
 int krw_transport_quiesce(uint32_t timeout_ms) {
     NSRecursiveLock *lock = KRWAPILock();
     [lock lock];

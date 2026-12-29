@@ -97,3 +97,14 @@
 - [LinkPass888 — AirBeep](https://github.com/LinkPass888/AirBeep)
 - [leminlimez — Nugget](https://github.com/leminlimez/Nugget)
 - [leminlimez — CarCanvas](https://github.com/leminlimez/CarCanvas)
+- [Revealer-team — Terminus](https://github.com/Revealer-team/Terminus)
+- [34306 — FilzaJailed27Terminus](https://github.com/34306/FilzaJailed27Terminus)
+- [weichsel — ZIPFoundation](https://github.com/weichsel/ZIPFoundation)
+
+## 开源协议
+
+Facet 是自由软件，采用 **GNU 通用公共许可证 v3.0 （仅 v3.0，`GPL-3.0-only`）** 授权；完整条款见 [`LICENSE`](LICENSE)。所有第一方源文件均带有 `SPDX-License-Identifier: GPL-3.0-only` 头。
+
+第三方及改编组件（hotd0g、NeoSpring、AirBeep、Nugget、Terminus 及其依赖、FilzaJailed27Terminus、ZIPFoundation 等）各自保留其许可证，列于 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。由于 Facet 链接了 GPL-3.0 组件，整个 App 的二进制分发整体受 GPL-3.0 约束。
+
+本项目是独立的个性化工具，与 Apple Inc.、腾讯及任何其他商标持有者均无关联，亦未获其背书；所有商标归各自所有者所有。

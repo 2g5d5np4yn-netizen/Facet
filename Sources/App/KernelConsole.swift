@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
 import Darwin
+import UIKit
+import UniformTypeIdentifiers
 
 /// Host metadata, Terminus kernel read/write state and Facet session events.
 struct KernelConsole: View {
@@ -12,6 +14,8 @@ struct KernelConsole: View {
     @State private var warningsOnly = false
     @State private var started = false
     @State private var seenTerminusLines = 0
+    @State private var importingKernelcache = false
+    @State private var importMessage: String?
 
     private struct Entry: Identifiable {
         let id = UUID()
@@ -120,6 +124,25 @@ struct KernelConsole: View {
                     Label(L("Initialize kernel read/write"), systemImage: "lock.open")
                 }
                 .disabled(!terminus.canInitialize)
+                Button {
+                    importingKernelcache = true
+                } label: {
+                    Label(L("Import kernelcache (offline)"), systemImage: "square.and.arrow.down")
+                }
+                .sheet(isPresented: $importingKernelcache) {
+                    KernelcachePicker { url in
+                        importingKernelcache = false
+                        guard let url else { return }
+                        let result = terminus.importKernelcache(from: url)
+                        importMessage = result.message
+                    }
+                }
+                if let importMessage {
+                    Text(importMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
                 Button {
                     terminus.runProbe()
                 } label: {
@@ -279,5 +302,42 @@ private struct KernelSummary {
         }
         title = "\(field(info.sysname)) \(field(info.release)) · \(field(info.machine))"
         version = field(info.version)
+    }
+}
+
+/// Document picker (copy mode) for importing a kernelcache from Files when the
+/// HTTP-range download path is unavailable on a device or network. asCopy is
+/// essential: it copies the chosen file into a container Facet owns, so the
+/// bytes are readable without a security-scoped bookmark.
+private struct KernelcachePicker: UIViewControllerRepresentable {
+    let onPick: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let onPick: (URL?) -> Void
+        private var done = false
+        init(onPick: @escaping (URL?) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard !done else { return }
+            done = true
+            onPick(urls.first)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            guard !done else { return }
+            done = true
+            onPick(nil)
+        }
     }
 }

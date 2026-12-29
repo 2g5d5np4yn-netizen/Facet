@@ -16,6 +16,7 @@
 #import "krw_internal.h"
 
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <mach/mach.h>
@@ -26,8 +27,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 #import <dlfcn.h>
 #import <objc/message.h>
@@ -48,6 +51,7 @@ static const uint32_t kProcPID = 0x60;
 static const uint32_t kProcPIDHashLink = 0xa0;
 static const uint32_t kProcROTask = 0x8;
 static const uint32_t kProcFdArray = 0xf8;
+static const uint32_t kProcFdCwd = 0x118;
 static const uint32_t kTaskThreads = 0x50;
 static const uint32_t kThreadROOwner = 0x00;
 static const uint32_t kThreadROProc = 0x18;
@@ -70,6 +74,16 @@ static const uint32_t kExtPath = 0x40;
 static const uint32_t kExtPathLength = 0x48;
 static const uint32_t kClassNodeNext = 0x00;
 static const uint32_t kClassNodeExtensions = 0x08;
+// APFS vnode / fsnode geometry (iOS 17 through 27.2.1; 24A446 profile
+// confirms v_data=0xe0, p_fd=0xd0, fd_ofiles=0x28, fd_cdir=0x48).
+static const uint32_t kVnodeVData = 0xe0;
+static const uint32_t kVnodeChildren = 0x30;
+static const uint32_t kNamecacheNext = 0x10;
+static const uint32_t kNamecacheVnode = 0x50;
+static const uint32_t kFsnodeIno = 0x08;
+static const uint32_t kFsnodeOwner = 0x80; // uid32, gid32
+static const uint32_t kFsnodeMode = 0x88;  // mode16
+static const unsigned kNamecacheMax = 512;
 static const unsigned kSandboxClassBuckets = 9;
 static const unsigned kSandboxSearchLimit = 4096;
 
@@ -245,6 +259,15 @@ static BOOL FacetUsesSocketCarrier(void) {
     return krw_uses_socket_carrier() ? YES : NO;
 }
 
+static BOOL FacetSocketArmHoldBegin(void) {
+    return FacetUsesSocketCarrier() &&
+        krw_socket_arm_hold_begin() == KRWStatusOK;
+}
+
+static void FacetSocketArmHoldEnd(BOOL held) {
+    if (held) (void)krw_socket_arm_hold_end();
+}
+
 static int FacetKMax64(uint64_t address, uint64_t value) {
     // Socket targets have no ANE max carrier after ANE stops. The values used
     // by the file layer are complete qword replacements, so exact store is
@@ -264,16 +287,29 @@ static uint32_t FacetPIDHash(uint32_t pid) {
 }
 
 static BOOL FacetFindSelfProc(void) {
-    uint64_t descriptor = 0;
-    if (krw_pid_hash_descriptor(&descriptor) != KRWStatusOK || !descriptor) {
+    uint64_t descriptorAddr = 0;
+    if (krw_pid_hash_descriptor(&descriptorAddr) != KRWStatusOK || !descriptorAddr) {
         FacetSetError(@"Terminus PID-hash descriptor unavailable: %@",
                       krw_last_error());
         return NO;
     }
-    unsigned shift = (unsigned)((descriptor >> 48) & 0x3f);
-    uint64_t mask = shift >= 32 && shift <= 63 ? UINT64_MAX >> shift : 0;
-    if (!mask || mask < 7 || mask > UINT32_MAX ||
-        (mask & (mask + 1)) != 0) {
+    // krw_pid_hash_descriptor returns the slid *address* of the packed
+    // descriptor, not its value — Terminus's socket carrier reads the word at
+    // this address before decoding it (see krw_socket.m). Dereference it here
+    // too; treating the address itself as the descriptor yields a bogus shift
+    // (e.g. 0xfffffe00…>>48 & 0xff), which is what broke self-proc discovery.
+    uint64_t descriptor = 0;
+    if (!FacetRead64Raw(descriptorAddr, &descriptor)) return NO;
+    // The kernel packs the bucket-mask shift into bits 55:48 (8 bits); the
+    // table pointer lives in the low virtual-address bits with its MTE tag.
+    unsigned shift = (unsigned)((descriptor >> 48) & 0xff);
+    if (shift < 32 || shift > 63) {
+        FacetSetError(@"Terminus PID-hash descriptor has an invalid shift (%u)",
+                      shift);
+        return NO;
+    }
+    uint64_t mask = UINT64_MAX >> shift;
+    if (mask < 7 || mask > UINT32_MAX || (mask & (mask + 1)) != 0) {
         FacetSetError(@"Terminus PID-hash descriptor has an invalid mask (shift=%u)",
                       shift);
         return NO;
@@ -670,16 +706,33 @@ FOUNDATION_EXPORT int FacetKRWFilePrepare(void) {
                 return -3;
             }
         }
-        if (!FacetFindSelfProc() || !FacetIsHeapPointer(gOurTask)) {
-            FacetSetError(@"current proc/task pointer is outside the kernel heap");
+        BOOL socketHold = FacetSocketArmHoldBegin();
+        if (!FacetFindSelfProc()) {
+            // FacetFindSelfProc already set the specific failure (PID-hash
+            // descriptor, chain walk, or proc_ro/task resolution). Do not
+            // overwrite it with a generic message — the real cause is what we
+            // need to diagnose a per-device proc-discovery failure.
+            if (gLastError.length == 0) {
+                FacetSetError(@"self proc/task discovery failed");
+            }
+            FacetSocketArmHoldEnd(socketHold);
+            FacetKRWFileEnd();
+            return -4;
+        }
+        if (!FacetIsHeapPointer(gOurTask)) {
+            FacetSetError(@"resolved task 0x%llx is outside the kernel heap",
+                          (unsigned long long)gOurTask);
+            FacetSocketArmHoldEnd(socketHold);
             FacetKRWFileEnd();
             return -4;
         }
         FacetValidateTaskChain();
         if (!FacetValidateFileLayout()) {
+            FacetSocketArmHoldEnd(socketHold);
             FacetKRWFileEnd();
             return -5;
         }
+        FacetSocketArmHoldEnd(socketHold);
         gPrepared = YES;
         FacetLog(@"prepared pid=%d proc=0x%llx task=0x%llx carrier=%@",
                  getpid(), (unsigned long long)gOurProc,
@@ -803,6 +856,533 @@ static BOOL FacetResolveVnode(uint64_t fileglob, uint64_t *vnodeOut) {
     }
     *vnodeOut = vnode;
     return YES;
+}
+
+// MARK: - APFS inode ownership (lara apfs_own / FilzaJailed27 APFS path)
+
+static BOOL FacetOwnSetFailure(NSString **failure, NSString *message) {
+    FacetSetError(@"%@", message);
+    if (failure) *failure = message;
+    return NO;
+}
+
+static BOOL FacetOwnPathHasSkippedComponent(const char *path) {
+    if (!path) return YES;
+    char *copy = strdup(path);
+    if (!copy) return YES;
+    BOOL skipped = NO;
+    char *save = NULL;
+    for (char *token = strtok_r(copy, "/", &save); token;
+         token = strtok_r(NULL, "/", &save)) {
+        if (!strcmp(token, "_CodeSignature") || !strcmp(token, "SC_Info")) {
+            skipped = YES;
+            break;
+        }
+    }
+    free(copy);
+    return skipped;
+}
+
+static BOOL FacetOwnIsProtectedRoot(const char *path) {
+    static const char *const protectedPaths[] = {
+        "/", "/System", "/private", "/var", "/private/var",
+        "/private/var/mobile", "/private/var/mobile/Library",
+        "/private/var/containers", "/private/var/containers/Bundle",
+        "/private/var/containers/Bundle/Application",
+    };
+    if (!path) return YES;
+    for (size_t i = 0; i < sizeof(protectedPaths) / sizeof(protectedPaths[0]); i++) {
+        if (!strcmp(path, protectedPaths[i])) return YES;
+    }
+    return NO;
+}
+
+static BOOL FacetOwnVnodeForDescriptor(int fd, uint64_t *vnodeOut) {
+    uint64_t fileglob = 0, header = 0;
+    if (!FacetResolveFileglob(fd, &fileglob, &header)) return NO;
+    return FacetResolveVnode(fileglob, vnodeOut);
+}
+
+static BOOL FacetOwnFsnodeFromVnode(uint64_t vnode, uint64_t *fsnodeOut,
+                                    NSString **failure) {
+    uint64_t raw = 0;
+    if (!FacetRead64Raw(vnode + kVnodeVData, &raw) ||
+        !FacetIsHeapPointer(FacetPointerForAccess(raw))) {
+        return FacetOwnSetFailure(failure,
+            [NSString stringWithFormat:
+                @"vnode 0x%llx has no valid v_data", (unsigned long long)vnode]);
+    }
+    *fsnodeOut = FacetPointerForAccess(raw);
+    return YES;
+}
+
+static BOOL FacetOwnValidateFsnode(uint64_t fsnode, const struct stat *st,
+                                   NSString **failure) {
+    uint64_t ino = 0, owner = 0;
+    uint16_t mode = 0;
+    if (!FacetIsHeapPointer(fsnode) ||
+        !FacetRead64Raw(fsnode + kFsnodeIno, &ino) ||
+        !FacetRead64Raw(fsnode + kFsnodeOwner, &owner) ||
+        !FacetKRead(fsnode + kFsnodeMode, &mode, sizeof(mode))) {
+        return FacetOwnSetFailure(failure,
+            @"could not read APFS fsnode owner fields");
+    }
+    uint32_t uid = (uint32_t)owner;
+    uint32_t gid = (uint32_t)(owner >> 32);
+    if (ino != st->st_ino || uid != st->st_uid || gid != st->st_gid ||
+        mode != (uint16_t)st->st_mode) {
+        return FacetOwnSetFailure(failure,
+            [NSString stringWithFormat:
+                @"APFS layout mismatch (kernel ino=%llu uid=%u gid=%u mode=0%o; "
+                 "lstat ino=%llu uid=%u gid=%u mode=0%o)",
+                (unsigned long long)ino, uid, gid, mode,
+                (unsigned long long)st->st_ino, st->st_uid, st->st_gid,
+                (unsigned)(uint16_t)st->st_mode]);
+    }
+    return YES;
+}
+
+static uint64_t FacetOwnFsnodeForPath(const char *path, struct stat *stOut,
+                                      NSString **failure) {
+    struct stat st;
+    if (!path || !*path || lstat(path, &st) != 0) {
+        FacetOwnSetFailure(failure,
+            [NSString stringWithFormat:@"lstat(%s) failed: %s",
+                path ?: "(null)", strerror(errno)]);
+        return 0;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        FacetOwnSetFailure(failure,
+            [NSString stringWithFormat:@"refusing symlink %s", path]);
+        return 0;
+    }
+    struct statfs volume;
+    if (statfs(path, &volume) != 0 || (volume.f_flags & MNT_RDONLY) ||
+        strcmp(volume.f_fstypename, "apfs") != 0) {
+        FacetOwnSetFailure(failure,
+            [NSString stringWithFormat:@"%s is not on a writable APFS volume", path]);
+        return 0;
+    }
+    uint64_t vnode = 0, fsnode = 0;
+    BOOL haveFsnode = NO;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd >= 0) {
+        struct stat opened;
+        if (fstat(fd, &opened) == 0 && opened.st_ino == st.st_ino &&
+            opened.st_dev == st.st_dev &&
+            FacetOwnVnodeForDescriptor(fd, &vnode)) {
+            haveFsnode = FacetOwnFsnodeFromVnode(vnode, &fsnode, failure);
+        }
+        close(fd);
+    }
+    if (!haveFsnode && S_ISDIR(st.st_mode)) {
+        char oldcwd[PATH_MAX] = {0};
+        if (getcwd(oldcwd, sizeof(oldcwd)) && chdir(path) == 0) {
+            uint64_t raw = 0;
+            if (FacetRead64Raw(gOurProc + kProcFdCwd, &raw)) {
+                vnode = FacetPointerForAccess(raw);
+                if (FacetIsHeapPointer(vnode)) {
+                    haveFsnode = FacetOwnFsnodeFromVnode(vnode, &fsnode, failure);
+                }
+            }
+            if (oldcwd[0]) (void)chdir(oldcwd);
+            else (void)chdir("/");
+        }
+    }
+    if (!haveFsnode) {
+        NSString *parent = [(NSString *)[NSString stringWithUTF8String:path]
+            stringByDeletingLastPathComponent];
+        int parentFD = parent.length ?
+            open(parent.fileSystemRepresentation, O_RDONLY | O_DIRECTORY) : -1;
+        if (parentFD >= 0) {
+            uint64_t parentVnode = 0;
+            if (FacetOwnVnodeForDescriptor(parentFD, &parentVnode)) {
+                uint64_t entry = 0;
+                if (FacetReadPointer(parentVnode + kVnodeChildren, &entry)) {
+                    for (unsigned i = 0; entry && i < kNamecacheMax; ++i) {
+                        uint64_t childVnode = 0, childFsnode = 0;
+                        if (FacetReadPointer(entry + kNamecacheVnode, &childVnode) &&
+                            FacetOwnFsnodeFromVnode(childVnode, &childFsnode, NULL)) {
+                            uint64_t ino = 0;
+                            if (FacetRead64Raw(childFsnode + kFsnodeIno, &ino) &&
+                                ino == st.st_ino) {
+                                fsnode = childFsnode;
+                                haveFsnode = YES;
+                                break;
+                            }
+                        }
+                        uint64_t next = 0;
+                        if (!FacetReadPointer(entry + kNamecacheNext, &next)) break;
+                        entry = next;
+                    }
+                }
+            }
+            close(parentFD);
+        }
+    }
+    if (!haveFsnode || !fsnode) {
+        if (failure && !*failure) {
+            FacetOwnSetFailure(failure,
+                [NSString stringWithFormat:@"could not resolve APFS fsnode for %s", path]);
+        }
+        return 0;
+    }
+    if (!FacetOwnValidateFsnode(fsnode, &st, failure)) return 0;
+    if (stOut) *stOut = st;
+    return fsnode;
+}
+
+FOUNDATION_EXPORT int FacetKRWFileOwnRead(NSString *path,
+                                          uid_t *uidOut, gid_t *gidOut,
+                                          uint16_t *modeOut,
+                                          NSString **failure) {
+    @autoreleasepool {
+        NSString *error = nil;
+        if (FacetKRWFilePrepare() != 0) {
+            error = FacetKRWFileLastError();
+            if (failure) *failure = error;
+            return -1;
+        }
+        BOOL socketHold = FacetSocketArmHoldBegin();
+        const char *fsPath = path.fileSystemRepresentation;
+        if (FacetOwnPathHasSkippedComponent(fsPath) ||
+            FacetOwnIsProtectedRoot(fsPath)) {
+            FacetOwnSetFailure(&error,
+                @"refusing protected or _CodeSignature/SC_Info path");
+            FacetSocketArmHoldEnd(socketHold);
+            if (failure) *failure = error;
+            return -1;
+        }
+        struct stat st;
+        uint64_t fsnode = FacetOwnFsnodeForPath(fsPath, &st, &error);
+        if (!fsnode) {
+            FacetSocketArmHoldEnd(socketHold);
+            if (failure) *failure = error;
+            return -1;
+        }
+        uint64_t owner = 0;
+        uint16_t mode = 0;
+        if (!FacetRead64Raw(fsnode + kFsnodeOwner, &owner) ||
+            !FacetKRead(fsnode + kFsnodeMode, &mode, sizeof(mode))) {
+            FacetOwnSetFailure(&error, @"fsnode owner readback failed");
+            FacetSocketArmHoldEnd(socketHold);
+            if (failure) *failure = error;
+            return -1;
+        }
+        if (uidOut) *uidOut = (uid_t)(uint32_t)owner;
+        if (gidOut) *gidOut = (gid_t)(uint32_t)(owner >> 32);
+        if (modeOut) *modeOut = mode;
+        FacetLog(@"apfs own read %@ -> uid=%u gid=%u mode=0%o",
+                 path, (unsigned)(uint32_t)owner,
+                 (unsigned)(uint32_t)(owner >> 32), mode);
+        FacetSocketArmHoldEnd(socketHold);
+        return 0;
+    }
+}
+
+static int FacetOwnOneUnsafe(const char *path, uid_t uid, gid_t gid,
+                             BOOL syncEach, long *changedOut,
+                             NSString **failure) {
+    BOOL socketHold = FacetSocketArmHoldBegin();
+    struct stat st;
+    NSString *error = nil;
+    uint64_t fsnode = FacetOwnFsnodeForPath(path, &st, &error);
+    if (!fsnode) {
+        FacetSocketArmHoldEnd(socketHold);
+        if (failure && !*failure) *failure = error;
+        return -1;
+    }
+    if (st.st_uid == uid && st.st_gid == gid) {
+        FacetSocketArmHoldEnd(socketHold);
+        if (changedOut) (*changedOut)++;
+        return 0;
+    }
+    uint64_t owner = (uint64_t)uid | ((uint64_t)gid << 32);
+    int status = krw_kwritebuf(fsnode + kFsnodeOwner, &owner, sizeof(owner));
+    if (status != KRWStatusOK) {
+        FacetOwnSetFailure(failure,
+            [NSString stringWithFormat:
+                @"fsnode owner write failed for %s: %@",
+                path, krw_last_error()]);
+        FacetSocketArmHoldEnd(socketHold);
+        return -1;
+    }
+    if (syncEach) {
+        sync();
+        sync();
+    }
+    struct stat after;
+    uint64_t back = 0;
+    if (lstat(path, &after) != 0 || after.st_uid != uid || after.st_gid != gid ||
+        !FacetRead64Raw(fsnode + kFsnodeOwner, &back) ||
+        (uint32_t)back != (uint32_t)uid ||
+        (uint32_t)(back >> 32) != (uint32_t)gid) {
+        FacetOwnSetFailure(failure,
+            [NSString stringWithFormat:
+                @"fsnode owner verify failed for %s (stat=%u:%u kernel=%u:%u)",
+                path, after.st_uid, after.st_gid,
+                (unsigned)(uint32_t)back, (unsigned)(uint32_t)(back >> 32)]);
+        FacetSocketArmHoldEnd(socketHold);
+        return -1;
+    }
+    if (changedOut) (*changedOut)++;
+    FacetLog(@"apfs own %s uid=%u gid=%u -> %u:%u", path,
+             st.st_uid, st.st_gid, uid, gid);
+    FacetSocketArmHoldEnd(socketHold);
+    return 0;
+}
+
+FOUNDATION_EXPORT int FacetKRWFileOwnPath(NSString *path, uid_t uid, gid_t gid,
+                                          NSString **failure) {
+    @autoreleasepool {
+        NSString *error = nil;
+        if (FacetKRWFilePrepare() != 0) {
+            error = FacetKRWFileLastError();
+            if (failure) *failure = error;
+            return -1;
+        }
+        const char *fsPath = path.fileSystemRepresentation;
+        if (!fsPath || FacetOwnPathHasSkippedComponent(fsPath) ||
+            FacetOwnIsProtectedRoot(fsPath)) {
+            FacetOwnSetFailure(&error,
+                @"refusing protected or _CodeSignature/SC_Info path");
+            if (failure) *failure = error;
+            return -1;
+        }
+        long changed = 0;
+        int rc = FacetOwnOneUnsafe(fsPath, uid, gid, YES, &changed, &error);
+        if (rc != 0) {
+            if (failure) *failure = error ?: FacetKRWFileLastError();
+            return -1;
+        }
+        gLastError = @"";
+        return 0;
+    }
+}
+
+static long FacetOwnWalk(const char *path, uid_t uid, gid_t gid, int depth,
+                         long *changed, long *skipped, NSString **firstFailure) {
+    if (depth > 32) {
+        if (skipped) (*skipped)++;
+        return 0;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        if (skipped) (*skipped)++;
+        return 0;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        if (skipped) (*skipped)++;
+        return 0;
+    }
+    NSString *error = nil;
+    if (FacetOwnOneUnsafe(path, uid, gid, NO, changed, &error) != 0) {
+        if (skipped) (*skipped)++;
+        if (firstFailure && !*firstFailure) *firstFailure = error;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        DIR *directory = opendir(path);
+        if (!directory) {
+            if (skipped) (*skipped)++;
+            return 0;
+        }
+        struct dirent *entry;
+        while ((entry = readdir(directory)) != NULL) {
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+                continue;
+            if (!strcmp(entry->d_name, "_CodeSignature") ||
+                !strcmp(entry->d_name, "SC_Info")) {
+                if (skipped) (*skipped)++;
+                continue;
+            }
+            char child[PATH_MAX];
+            int length = snprintf(child, sizeof(child), "%s/%s", path,
+                                  entry->d_name);
+            if (length <= 0 || length >= (int)sizeof(child)) continue;
+            FacetOwnWalk(child, uid, gid, depth + 1, changed, skipped,
+                         firstFailure);
+        }
+        closedir(directory);
+    }
+    return changed ? *changed : 0;
+}
+
+FOUNDATION_EXPORT long FacetKRWFileOwnTree(NSString *root, uid_t uid,
+                                           gid_t gid, NSString **failure) {
+    @autoreleasepool {
+        NSString *error = nil;
+        if (FacetKRWFilePrepare() != 0) {
+            error = FacetKRWFileLastError();
+            if (failure) *failure = error;
+            return -1;
+        }
+        const char *fsRoot = root.fileSystemRepresentation;
+        if (!fsRoot || !*fsRoot ||
+            FacetOwnPathHasSkippedComponent(fsRoot) ||
+            FacetOwnIsProtectedRoot(fsRoot)) {
+            FacetOwnSetFailure(&error,
+                @"refusing protected or _CodeSignature/SC_Info tree");
+            if (failure) *failure = error;
+            return -1;
+        }
+        struct stat st;
+        if (lstat(fsRoot, &st) != 0 || S_ISLNK(st.st_mode)) {
+            FacetOwnSetFailure(&error,
+                [NSString stringWithFormat:@"root %s is missing or a symlink",
+                    fsRoot]);
+            if (failure) *failure = error;
+            return -1;
+        }
+        long changed = 0, skipped = 0;
+        NSString *firstError = nil;
+        FacetOwnWalk(fsRoot, uid, gid, 0, &changed, &skipped, &firstError);
+        sync();
+        FacetLog(@"apfs own tree %@ -> uid=%u gid=%u entries=%ld skipped=%ld%@",
+                 root, uid, gid, changed, skipped,
+                 firstError ? [@" first-error=" stringByAppendingString:firstError] : @"");
+        if (failure) *failure = firstError;
+        gLastError = firstError ?: @"";
+        return changed ? changed : (firstError ? -1 : 0);
+    }
+}
+
+static void FacetCleanAnedWalk(NSString *path, uid_t targetUid, gid_t targetGid,
+                               NSTimeInterval minAge,
+                               NSMutableArray<NSDictionary *> *restores,
+                               NSMutableArray<NSString *> *errors,
+                               NSUInteger *deleted,
+                               unsigned long long *freedBytes,
+                               NSUInteger *skippedRecent,
+                               int depth) {
+    if (depth > 32) return;
+    const char *cpath = path.fileSystemRepresentation;
+    struct stat st;
+    if (!cpath || lstat(cpath, &st) != 0) return;
+    if (S_ISLNK(st.st_mode)) return;
+    if (S_ISDIR(st.st_mode)) {
+        if (st.st_uid != targetUid || st.st_gid != targetGid) {
+            NSString *error = nil;
+            long changed = 0;
+            if (FacetOwnOneUnsafe(cpath, targetUid, targetGid, NO,
+                                  &changed, &error) != 0) {
+                [errors addObject:error ?: [NSString stringWithFormat:
+                    @"chown dir %@ failed", path]];
+                return;
+            }
+            [restores addObject:@{
+                @"path": path,
+                @"uid": @(st.st_uid),
+                @"gid": @(st.st_gid),
+            }];
+        }
+        DIR *directory = opendir(cpath);
+        if (!directory) {
+            [errors addObject:[NSString stringWithFormat:
+                @"opendir %@ failed: %s", path, strerror(errno)]];
+            return;
+        }
+        struct dirent *entry;
+        while ((entry = readdir(directory)) != NULL) {
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+                continue;
+            NSString *child = [path stringByAppendingPathComponent:
+                [NSString stringWithUTF8String:entry->d_name]];
+            FacetCleanAnedWalk(child, targetUid, targetGid, minAge, restores,
+                               errors, deleted, freedBytes, skippedRecent,
+                               depth + 1);
+        }
+        closedir(directory);
+        return;
+    }
+    if (!S_ISREG(st.st_mode)) return;
+    if (![[path.pathExtension lowercaseString] isEqualToString:@"hwx"]) return;
+    time_t now = time(NULL);
+    if (minAge > 0 && now > st.st_mtime &&
+        (NSTimeInterval)(now - st.st_mtime) < minAge) {
+        if (skippedRecent) (*skippedRecent)++;
+        return;
+    }
+    off_t fileSize = st.st_size;
+    if (unlink(cpath) == 0) {
+        if (deleted) (*deleted)++;
+        if (freedBytes) {
+            if (fileSize > 0) *freedBytes += (unsigned long long)fileSize;
+        }
+    } else {
+        [errors addObject:[NSString stringWithFormat:
+            @"unlink %@ failed: %s", path, strerror(errno)]];
+    }
+}
+
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *
+FacetKRWFileCleanAnedOrphanCache(NSString **failure) {
+    @autoreleasepool {
+        NSString *error = nil;
+        if (FacetKRWFilePrepare() != 0) {
+            error = FacetKRWFileLastError();
+            if (failure) *failure = error;
+            return nil;
+        }
+        if (!FacetKRWFileIsSandboxEscaped()) {
+            error = @"sandbox is not escaped; cannot unlink aned cache files";
+            if (failure) *failure = error;
+            return nil;
+        }
+        NSArray<NSString *> *roots = @[
+            @"/private/var/mobile/Library/Caches/com.apple.aned",
+            @"/private/var/tmp/com.apple.aned",
+        ];
+        NSMutableArray<NSDictionary *> *restores = [NSMutableArray array];
+        NSMutableArray<NSString *> *errors = [NSMutableArray array];
+        NSUInteger deleted = 0, skippedRecent = 0;
+        unsigned long long freedBytes = 0;
+        NSUInteger existingRoots = 0;
+        uid_t targetUid = getuid();
+        gid_t targetGid = getgid();
+        for (NSString *root in roots) {
+            struct stat st;
+            if (lstat(root.fileSystemRepresentation, &st) != 0) {
+                if (errno == ENOENT || errno == ENOTDIR) continue;
+                [errors addObject:[NSString stringWithFormat:
+                    @"lstat %@ failed: %s", root, strerror(errno)]];
+                continue;
+            }
+            if (!S_ISDIR(st.st_mode)) continue;
+            existingRoots++;
+            FacetCleanAnedWalk(root, targetUid, targetGid, 300.0, restores,
+                               errors, &deleted, &freedBytes, &skippedRecent, 0);
+        }
+        // Restore all directory ownerships we changed, in reverse order.
+        for (NSDictionary *record in restores.reverseObjectEnumerator) {
+            NSString *path = record[@"path"];
+            uid_t uid = (uid_t)[record[@"uid"] unsignedIntValue];
+            gid_t gid = (gid_t)[record[@"gid"] unsignedIntValue];
+            NSString *restoreError = nil;
+            long changed = 0;
+            if (FacetOwnOneUnsafe(path.fileSystemRepresentation, uid, gid, NO,
+                                  &changed, &restoreError) != 0) {
+                [errors addObject:restoreError ?: [NSString stringWithFormat:
+                    @"ownership restore %@ failed", path]];
+            }
+        }
+        sync();
+        FacetLog(@"aned cleanup roots=%lu deleted=%lu freed=%llu recent=%lu errors=%lu",
+                 (unsigned long)existingRoots, (unsigned long)deleted,
+                 freedBytes, (unsigned long)skippedRecent,
+                 (unsigned long)errors.count);
+        NSArray<NSString *> *tailErrors = errors.count > 16 ?
+            [errors subarrayWithRange:NSMakeRange(errors.count - 16, 16)] :
+            errors;
+        if (failure) *failure = nil;
+        gLastError = @"";
+        return @{
+            @"deleted": @(deleted),
+            @"freedBytes": @(freedBytes),
+            @"skippedRecent": @(skippedRecent),
+            @"roots": @(existingRoots),
+            @"errors": tailErrors,
+        };
+    }
 }
 
 // Session-wide caches: each zero-carrier write is a risk, so the mount is

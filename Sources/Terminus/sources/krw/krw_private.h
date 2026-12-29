@@ -18,6 +18,13 @@ FOUNDATION_EXPORT int krw_kwrite64_exact_noreadback(
 FOUNDATION_EXPORT int krw_transport_quiesce(uint32_t timeout_ms);
 FOUNDATION_EXPORT BOOL krw_uses_socket_carrier(void);
 
+/// Holds the socket receive queue armed across multiple krw_kreadbuf/kwritebuf
+/// calls. Intended for read-dense high-level operations so one arm covers
+/// multiple eight-byte reads. Calls nest; the queue is parked when the last
+/// hold ends.
+FOUNDATION_EXPORT int krw_socket_arm_hold_begin(void);
+FOUNDATION_EXPORT int krw_socket_arm_hold_end(void);
+
 /// Returns the runtime kernel address of the PID-hash descriptor that the
 /// exact kernelcache resolver found. Demo uses it to locate processes by PID
 /// without a global process-list address or a device profile.

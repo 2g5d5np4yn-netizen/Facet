@@ -97,3 +97,14 @@ When self-signing, make sure the app's Bundle ID matches your provisioning profi
 - [LinkPass888 — AirBeep](https://github.com/LinkPass888/AirBeep)
 - [leminlimez — Nugget](https://github.com/leminlimez/Nugget)
 - [leminlimez — CarCanvas](https://github.com/leminlimez/CarCanvas)
+- [Revealer-team — Terminus](https://github.com/Revealer-team/Terminus)
+- [34306 — FilzaJailed27Terminus](https://github.com/34306/FilzaJailed27Terminus)
+- [weichsel — ZIPFoundation](https://github.com/weichsel/ZIPFoundation)
+
+## License
+
+Facet is free software licensed under the **GNU General Public License v3.0 only** (`GPL-3.0-only`); see [`LICENSE`](LICENSE) for the full text. Every first-party source file carries an `SPDX-License-Identifier: GPL-3.0-only` header.
+
+Third-party and adapted components (hotd0g, NeoSpring, AirBeep, Nugget, Terminus and its dependencies, FilzaJailed27Terminus, ZIPFoundation, and others) retain their own licenses, listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Because Facet links GPL-3.0 components, binary distributions of the app as a whole are governed by the GPL-3.0.
+
+This project is an independent customization utility. It is not affiliated with or endorsed by Apple Inc., Tencent, or any other trademark holder; all trademarks belong to their respective owners.

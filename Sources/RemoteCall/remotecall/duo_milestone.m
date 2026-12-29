@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #import "duo_milestone.h"
 
 #import "layout.h"
@@ -356,7 +357,23 @@ static BOOL RCReadSessionBegin(NSError **error, NSString *label) {
     // A 42-bit RemoteCall stays on the verified socket after initialization.
     // Opening the bulk session would reactivate ANE and can replace an MTE
     // allocation tag before the kernel next dereferences that object.
-    if (krw_uses_socket_carrier()) return YES;
+    if (krw_uses_socket_carrier()) {
+        if (gRCDuoWorkerIO && gRCDuoWorkerIO->fd >= 0) {
+            NSError *workerError = nil;
+            if (RCDuoWorkerIOReadSessionBegin(gRCDuoWorkerIO,
+                                              &workerError)) return YES;
+            if (error) *error = RCError(71, [NSString stringWithFormat:
+                @"%@ socket arm-hold begin failed: %@", label,
+                workerError.localizedDescription ?: @"unknown"]);
+            return NO;
+        }
+        int status = krw_socket_arm_hold_begin();
+        if (status == KRWStatusOK) return YES;
+        if (error) *error = RCError(status, [NSString stringWithFormat:
+            @"%@ socket arm-hold begin failed: %@", label,
+            krw_last_error().length ? krw_last_error() : @"unknown error"]);
+        return NO;
+    }
     if (gRCDuoWorkerIO && gRCDuoWorkerIO->fd >= 0) {
         NSError *workerError = nil;
         if (RCDuoWorkerIOReadSessionBegin(gRCDuoWorkerIO,
@@ -375,7 +392,23 @@ static BOOL RCReadSessionBegin(NSError **error, NSString *label) {
 }
 
 static BOOL RCReadSessionEnd(NSError **error, NSString *label) {
-    if (krw_uses_socket_carrier()) return YES;
+    if (krw_uses_socket_carrier()) {
+        if (gRCDuoWorkerIO && gRCDuoWorkerIO->fd >= 0) {
+            NSError *workerError = nil;
+            if (RCDuoWorkerIOReadSessionEnd(gRCDuoWorkerIO,
+                                            &workerError)) return YES;
+            if (error) *error = RCError(71, [NSString stringWithFormat:
+                @"%@ socket arm-hold end failed: %@", label,
+                workerError.localizedDescription ?: @"unknown"]);
+            return NO;
+        }
+        int status = krw_socket_arm_hold_end();
+        if (status == KRWStatusOK) return YES;
+        if (error) *error = RCError(status, [NSString stringWithFormat:
+            @"%@ socket arm-hold end failed: %@", label,
+            krw_last_error().length ? krw_last_error() : @"unknown error"]);
+        return NO;
+    }
     if (gRCDuoWorkerIO && gRCDuoWorkerIO->fd >= 0) {
         NSError *workerError = nil;
         if (RCDuoWorkerIOReadSessionEnd(gRCDuoWorkerIO,

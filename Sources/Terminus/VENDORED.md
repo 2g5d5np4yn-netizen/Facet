@@ -26,6 +26,14 @@ operation-callback API in `duo_milestone.h/.m`
 SpringBoard actions inside the same verified socket-only Duo session without
 altering the upstream carrier, KASLR or restore logic.
 
+`sources/krw/krw_socket.m` / `krw_internal.h` also carry a local socket
+carrier safety change: the fake receive queue is now armed only for the
+duration of a public read/write operation and parked (original six queue
+words restored, byte count zero) on every exit path. This keeps the socket in
+a kernel-safe state between operations so a jetsam kill / socket close cannot
+walk app-page pointers. `pageAlias` and `scratchAddress` are retained in the
+carrier state for re-arming.
+
 Validation boundary:
 
 - Upstream Terminus `main-latest` Demo reached `READY` and its socket-only

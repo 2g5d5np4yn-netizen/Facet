@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #import "duo_worker_io.h"
 #import "duo_milestone.h"
 #import "layout.h"
@@ -790,12 +791,12 @@ static int RCIOWorkerRestorePostWake(
 }
 
 static int RCIOWorkerReadSessionBegin(void) {
-    return krw_uses_socket_carrier() ? KRWStatusOK :
+    return krw_uses_socket_carrier() ? krw_socket_arm_hold_begin() :
         krw_kread_bulk_session_begin();
 }
 
 static int RCIOWorkerReadSessionEnd(void) {
-    return krw_uses_socket_carrier() ? KRWStatusOK :
+    return krw_uses_socket_carrier() ? krw_socket_arm_hold_end() :
         krw_kread_bulk_session_end();
 }
 
@@ -1239,6 +1240,7 @@ void RCDuoWorkerIOServer(void) {
     BOOL usedCarrier = NO;
     BOOL terminalScript = NO;
     BOOL bulkSessionActive = NO;
+    BOOL socketArmHoldActive = NO;
     for (;;) {
         RCDuoWorkerRequest request = {0};
         if (!RCIOTransfer(client, &request, sizeof(request), NO)) break;
@@ -1308,16 +1310,21 @@ void RCDuoWorkerIOServer(void) {
             case RCDuoWorkerOpReadSessionBegin:
                 if (!request.address && !request.value && !request.length) {
                     reply.status = RCIOWorkerReadSessionBegin();
-                    if (reply.status == KRWStatusOK &&
-                        !krw_uses_socket_carrier())
-                        bulkSessionActive = YES;
+                    if (reply.status == KRWStatusOK) {
+                        if (krw_uses_socket_carrier())
+                            socketArmHoldActive = YES;
+                        else
+                            bulkSessionActive = YES;
+                    }
                 }
                 break;
             case RCDuoWorkerOpReadSessionEnd:
                 if (!request.address && !request.value && !request.length) {
                     reply.status = RCIOWorkerReadSessionEnd();
-                    if (reply.status == KRWStatusOK)
+                    if (reply.status == KRWStatusOK) {
                         bulkSessionActive = NO;
+                        socketArmHoldActive = NO;
+                    }
                 }
                 break;
             case RCDuoWorkerOpClose:
@@ -1343,6 +1350,14 @@ void RCDuoWorkerIOServer(void) {
         fprintf(stderr,
             "RC DUO WORKER_IO final_read_session_end=%d error=%s\n",
             sessionEnd, krw_last_error().UTF8String ?: "unknown");
+    }
+    if (socketArmHoldActive) {
+        int holdEnd = krw_socket_arm_hold_end();
+        if (holdEnd != KRWStatusOK) {
+            fprintf(stderr,
+                "RC DUO WORKER_IO final_socket_arm_hold_end=%d error=%s\n",
+                holdEnd, krw_last_error().UTF8String ?: "unknown");
+        }
     }
     if (usedCarrier && !terminalScript) {
         int drain = krw_transport_quiesce(180000);

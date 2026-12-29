@@ -69,10 +69,22 @@ final class KRWAccessManager: ObservableObject {
     /// Park every kernel-backed user before iOS suspends the process. ANE can
     /// continue dereferencing its last target after the UI disappears, so a
     /// bulk session must not remain open across the background transition.
-    func prepareForBackground() {
-        guard !backgroundCleanupInProgress else { return }
+    func prepareForBackground(completion: (() -> Void)? = nil) {
+        guard !backgroundCleanupInProgress else { completion?(); return }
+        // Both carriers must tear down on every background transition. The
+        // socket carrier pins a kernel socket whose receive-buffer accounting
+        // (sb_cc) is left inconsistent between operations; if the process is
+        // killed (swipe-away, reinstall-over, jetsam) while the socket is still
+        // armed, the kernel's soclose -> sbflush hits that dirty accounting and
+        // panics (uipc_socket2.c sbflush). shutdownForBackground runs the
+        // carrier's restore path so the socket is kernel-safe before any kill.
+        // Re-initializing on the next foreground is cheap: KASLR and the target
+        // layout are cached, so it does not re-download the kernelcache.
         backgroundEpoch += 1
-        guard state != .inactive || FacetKRWFileIsPrepared() || TerminusController.shared.phase != .idle else { return }
+        guard state != .inactive || FacetKRWFileIsPrepared() || TerminusController.shared.phase != .idle else {
+            completion?()
+            return
+        }
         backgroundCleanupInProgress = true
         busy = true
         let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Facet.KRW.Park") { [weak self] in
@@ -97,6 +109,7 @@ final class KRWAccessManager: ObservableObject {
                     self.busy = false
                     self.backgroundCleanupInProgress = false
                     UIApplication.shared.endBackgroundTask(backgroundTask)
+                    completion?()
                 }
             }
         }
@@ -205,6 +218,9 @@ final class KRWAccessManager: ObservableObject {
             FacetKRWFileSetLogHandler { message in
                 Task { @MainActor in FacetLog.shared.append("[krw] " + message) }
             }
+            FacetCarIconWriterSetLog { message in
+                Task { @MainActor in FacetLog.shared.append("[caricon] " + message) }
+            }
             FacetKRWFileSetDurableLog((NSTemporaryDirectory() + "KRWFile-c.log"))
             guard FacetKRWFilePrepare() == 0 else {
                 DispatchQueue.main.async { self?.fail(FacetKRWFileLastError()) }
@@ -245,6 +261,7 @@ final class KRWAccessManager: ObservableObject {
                 self.set(.sandboxEscaped, L("Tokens consumed") + ": \(consumed)")
                 ToolBackendRegistry.shared.backend = KRWSystemToolBackend.shared
                 self.runPending(true)
+                AnedCacheCleaner.shared.scheduleIfNeeded()
             }
         }
     }
@@ -449,6 +466,75 @@ final class KRWSystemToolBackend: SystemToolBackend {
         }
         fsync(fd)
         return ToolOperationResult(ok: true, message: "\(path): \(payload.count) bytes" + (unlocked != nil ? " (fileglob)" : ""))
+    }
+
+    /// Writes `data` to `path`, creating the file when it does not exist yet.
+    /// Creation only succeeds in a writable (mobile-owned) directory such as
+    /// /var/mobile/Library/Preferences; root-owned directories still require an
+    /// existing file (handled by writeDirectly's fileglob path). Newly created
+    /// files have no size ceiling, so the payload is written verbatim.
+    static func createOrWrite(_ data: Data, to path: String) -> ToolOperationResult {
+        if data.isEmpty {
+            return ToolOperationResult(ok: false, message: "\(path): empty payload")
+        }
+        // Atomic replace: write a sibling temp file, fsync it, then rename(2)
+        // over the target. rename is atomic on the same filesystem, so a crash
+        // or a forced respring mid-write can NEVER leave a half-written (and
+        // therefore unparseable) preference file — which, for a daemon like
+        // SpringBoard, is exactly what turns into a white-Apple boot loop. This
+        // works whenever the parent directory is writable by us (mobile-owned,
+        // e.g. /var/mobile/Library/Preferences), replacing a file regardless of
+        // the old file's own owner. Root-owned directories fall through to the
+        // in-place fileglob writer below.
+        let tmp = path + ".facet-tmp"
+        _ = unlink(tmp)
+        let tfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        if tfd >= 0 {
+            var off = 0
+            let wrote = data.withUnsafeBytes { raw -> Bool in
+                guard let base = raw.baseAddress else { return true }
+                while off < data.count {
+                    let n = write(tfd, base + off, data.count - off)
+                    if n <= 0 { return false }
+                    off += n
+                }
+                return true
+            }
+            fsync(tfd)
+            close(tfd)
+            if wrote && rename(tmp, path) == 0 {
+                return ToolOperationResult(ok: true, message: "\(path): \(data.count) bytes (atomic)")
+            }
+            _ = unlink(tmp)
+        }
+        // Could not create/rename a temp sibling (root-owned directory). Fall
+        // back to the in-place writer, which handles root-owned existing files
+        // through the fileglob FWRITE path.
+        if FileManager.default.fileExists(atPath: path) {
+            return writeDirectly(data, to: path)
+        }
+        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        guard fd >= 0 else {
+            return ToolOperationResult(ok: false,
+                message: "\(path): create errno \(errno) (\(String(cString: strerror(errno))))")
+        }
+        defer { close(fd) }
+        var offset = 0
+        let ok = data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return true }
+            while offset < data.count {
+                let n = write(fd, base + offset, data.count - offset)
+                if n <= 0 { return false }
+                offset += n
+            }
+            return true
+        }
+        guard ok else {
+            return ToolOperationResult(ok: false,
+                message: "\(path): write errno \(errno) (\(String(cString: strerror(errno))))")
+        }
+        fsync(fd)
+        return ToolOperationResult(ok: true, message: "\(path): created \(data.count) bytes")
     }
 
     /// Grows a plist to at least `toSize` bytes without changing its meaning,

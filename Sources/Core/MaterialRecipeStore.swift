@@ -79,12 +79,23 @@ enum MaterialSurfaceTarget: String, CaseIterable, Identifiable {
             return [
                 "/System/Library/PrivateFrameworks/SpringBoardHome.framework/folderExpandedBackgroundHome.materialrecipe",
                 "/System/Library/PrivateFrameworks/SpringBoardHome.framework/folderExpandedBackgroundHomeSimplified.materialrecipe",
+                // iOS 27 added a distinct recipe (effect==2) for the expanded
+                // folder background over an app, consumed by
+                // -[SBFolderControllerBackgroundView currentEffectMaterialRecipeNameForHighQualityBlur:].
+                "/System/Library/PrivateFrameworks/SpringBoardHome.framework/folderExpandedBackgroundApp.materialrecipe",
                 "/System/Library/PrivateFrameworks/SpringBoardHome.framework/homeScreenOverlay.materialrecipe",
             ]
         case .ccModules:
             return ["/System/Library/PrivateFrameworks/CoreMaterial.framework/modules.materialrecipe"]
         case .ccBackground:
-            return ["/System/Library/PrivateFrameworks/CoreMaterial.framework/modulesBackground.materialrecipe"]
+            // modulesBackground.materialrecipe has no consumer on iOS 27
+            // (24A446) — the live Control Center background recipe moved to
+            // ControlCenterUIKit's overlayBackground. Keep the old path for
+            // older builds; the new one is what actually clears on iOS 27.
+            return [
+                "/System/Library/PrivateFrameworks/ControlCenterUIKit.framework/overlayBackground.materialrecipe",
+                "/System/Library/PrivateFrameworks/CoreMaterial.framework/modulesBackground.materialrecipe",
+            ]
         case .appSwitcher:
             return [
                 "/System/Library/PrivateFrameworks/SpringBoard.framework/homeScreenBackdrop-application.materialrecipe",
