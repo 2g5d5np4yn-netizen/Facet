@@ -2,6 +2,18 @@
 
 English | [简体中文](CHANGELOG_ZH-CN.md)
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- **Real App Icon changer (Assets.car)** (Tools → Real App Icon): replace an app's actual Home Screen icon by rebuilding its `Assets.car` with CoreUI's own writer (key-preserving CSI re-encode), with separate **light and dark** icon slots — a dark variant is synthesized even for apps that ship none. Changes are written via apfs/KRW (never `Info.plist`, so the code signature stays valid), the icon cache is invalidated, and the icons you pick are remembered per app. iOS 26 layered "Liquid Glass" icons are detected and flagged (support not guaranteed).
+- **WeType (微信输入法) Skin** (Tools → WeType Input Method Skin): recolor the keyboard (`style.ini`) and replace key/toolbar icons, import `.zip` skin packs (with GB18030 filename support), separate light/dark configs, automatic backup and one-tap restore.
+
+### Changed / Fixed
+
+- WeType batch writes now hold the socket KRW carrier armed for the whole transaction (one ANE model load instead of one per file) — large skin packs apply far faster.
+- Socket KRW carrier arm/park hardening to avoid the `soclose → sbflush` kernel panic under memory pressure; `aned` model-cache leak fixed at the source via `purgeCompiledModel`.
+
 ## [0.2.6] - 2026-12-21
 
 ### Added
