@@ -4,30 +4,20 @@
 
 ## [0.4.0] - 2026-12-29
 
+从「无 KRW」跨越到完整的 KRW 工具集 —— iOS/iPadOS 27.0–27.2.1（取决于具体 kernelcache 与 ANE 系列）。
+
 ### 新增
 
-- **真·应用图标替换(Assets.car)**（工具 → 真·应用图标）：用 CoreUI 自己的写入器重编目标 App 的 `Assets.car`（保留 key 的 CSI 重编码），真正换掉主屏图标，支持**浅色/深色**两个独立槽——原包没有深色也会自动合成一份。走 apfs/KRW 写入（不碰 `Info.plist`，不破坏代码签名），自动失效图标缓存，并按 App 记住你选的图。iOS 26 分层「液态玻璃」图标会被识别并提示（不保证支持）。
-- **微信输入法皮肤**（工具 → 微信输入法皮肤）：改键盘配色（`style.ini`）、替换按键/工具栏图标，导入 `.zip` 皮肤包（支持 GB18030 文件名），浅/深独立配置，自动备份与一键还原。
+- **Terminus KRW 后端**：动态 kernelcache 布局推导、KASLR 缓存、ANE/socket carrier 选择与 MTE 指针处理（上游 Terminus `ab98ffe`）——不存任何静态逐机内核地址或配置；初始化时跑可逆的「读/写/还原」探针，写入前校验 proc/fileglob/vnode/mount 布局。
+- **真·应用图标替换（Assets.car）**：用 CoreUI 自己的写入器重编目标 App 的 `Assets.car`（保留 key 的 CSI 重编码），真正换掉主屏图标，支持**浅色/深色**两个独立槽——原包没有深色也会自动合成一份。走 apfs/KRW 写入（不碰 `Info.plist`，不破坏代码签名），自动失效图标缓存，并按 App 记住你选的图。iOS 26 分层「液态玻璃」图标会被识别并提示（不保证支持）。
+- **微信输入法皮肤**：改键盘配色（`style.ini`）、替换按键/工具栏图标，导入 `.zip` 皮肤包（支持 GB18030 文件名），浅/深独立配置，自动备份与一键还原。
+- **系统字体替换**（KRW 驱动）：适配 iOS 27 字体缓存、真·PingFang 目标、SFUI PostScript 名改写、替换后重启字体守护进程。
+- **SpringBoard RemoteCall 工具**（Terminus Duo 会话）：状态栏时间格式、隐藏图标名、Dock 列数、主屏网格、上下颠倒、网格多任务、UIKit 调试叠层与性能 HUD；并含 **SpringBoard plist / 隐藏设置工具** 和 **OTA 拦截**（MobileAsset 目录重定向 + DNS 屏蔽 Apple 更新服务器），支持配置导出。
 
 ### 变更 / 修复
 
-- 微信输入法批量写入现在整笔事务只 arm 一次 socket KRW carrier（一次 ANE 模型加载，而非每文件一次）——大皮肤包应用明显更快。
-- socket KRW carrier arm/park 加固，避免内存压力下 `soclose → sbflush` 内核崩溃；通过 `purgeCompiledModel` 从源头修复 `aned` 模型缓存泄漏。
-
-## [0.3.0] - 2026-12-28
-
-首个 KRW 版本 —— iOS/iPadOS 27.0–27.2.1（取决于具体 kernelcache 与 ANE 系列）。
-
-### 新增
-
-- **Terminus KRW 后端**：动态 kernelcache 布局推导、KASLR 缓存、ANE/socket carrier 选择与 MTE 指针处理（上游 Terminus `ab98ffe`）——不存任何静态逐机内核地址或配置。初始化时跑可逆的「读/写/还原」探针；写入前校验 proc/fileglob/vnode/mount 布局。
-- **系统字体替换**（KRW 驱动）：适配 iOS 27 字体缓存、真·PingFang 目标、SFUI PostScript 名改写、替换后重启字体守护进程。
-- **SpringBoard RemoteCall 工具**（走 Terminus Duo 会话）：状态栏时间格式、隐藏图标名、Dock 列数、主屏网格、上下颠倒、网格多任务、UIKit 调试叠层与性能 HUD。
-- **SpringBoard plist / 隐藏设置工具**，以及 **OTA 拦截**（MobileAsset 目录重定向 + DNS 屏蔽 Apple 更新服务器），支持配置导出。
-
-### 修复
-
-- KRW 描述符 / 写计数加固，消除写后 panic；工具在 KRW 激活后正确可用。
+- 微信输入法批量写入整笔事务只 arm 一次 socket KRW carrier（一次 ANE 模型加载，而非每文件一次）——大皮肤包应用明显更快。
+- socket KRW carrier arm/park 加固，避免内存压力下 `soclose → sbflush` 内核崩溃；通过 `purgeCompiledModel` 从源头修复 `aned` 模型缓存泄漏；KRW 描述符/写计数加固，消除写后 panic。
 
 ## [0.2.6] - 2026-12-21
 
