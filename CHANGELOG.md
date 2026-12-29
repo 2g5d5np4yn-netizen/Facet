@@ -12,11 +12,6 @@ Supports iOS/iPadOS 27.0–27.2.1.
 - **WeType (微信输入法) Skin** (Tools → WeType Input Method Skin): recolor the keyboard and replace its key and toolbar icons, import `.zip` skin packs, separate light/dark configs, automatic backup and one-tap restore.
 - **System Font replacement**: replace the system font (iOS 27 compatible).
 - **SpringBoard tweaks**: status-bar time format, hide icon labels, Dock columns, Home Screen grid, grid App Switcher, upside-down mode and UIKit debug overlays, plus SpringBoard preferences / hidden settings.
-- **Block system updates (OTA)**.
-
-### Fixed
-
-- Applying large WeType skin packs is much faster, plus general stability fixes.
 
 ## [0.2.6] - 2026-12-21
 
